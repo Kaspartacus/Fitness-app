@@ -210,10 +210,14 @@ test('edit and finish a strength workout', async ({ page, evidence }, testInfo) 
     await page.getByRole('link', { name: /Tilføj træning/ }).click();
     await page.getByLabel('Navn på træning').fill('Styrkepas');
     for (const name of names) {
-      await page.getByRole('button', { name: /Tilføj øvelse/ }).click();
+      await page.getByRole('button', { name: 'Vælg øvelse', exact: true }).click();
+      const picker = page.getByRole('dialog', { name: 'Vælg øvelse' });
+      await picker.getByRole('button', { name: 'Øvelsen findes ikke? Opret selv' }).click();
       const dialog = page.getByRole('dialog', { name: 'Tilføj øvelse' });
+      await expect(dialog.getByLabel('Navn på øvelse')).toBeFocused();
       await dialog.getByLabel('Navn på øvelse').fill(name);
       if (name === 'Squat') {
+        await evidence.screenshot('strength-catalog-manual-form');
         for (const label of ['Færre sæt', 'Flere sæt', 'Færre gentagelser', 'Flere gentagelser']) {
           const bounds = await dialog.getByRole('button', { name: label, exact: true }).boundingBox();
           expect(bounds?.width).toBeGreaterThanOrEqual(44);
@@ -265,6 +269,12 @@ test('edit and finish a strength workout', async ({ page, evidence }, testInfo) 
     const editSquat = exerciseList.getByRole('button', { name: 'Rediger øvelsen Squat', exact: true });
     await editSquat.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Rediger øvelse' });
+    await dialog.getByRole('button', { name: 'Vælg fra katalog' }).click();
+    const picker = page.getByRole('dialog', { name: 'Vælg øvelse' });
+    await expect(picker.getByRole('searchbox')).toBeFocused();
+    await picker.getByRole('button', { name: 'Tilbage til øvelsen' }).click();
+    await expect(dialog.getByLabel('Navn på øvelse')).toHaveValue('Squat');
+    await expect(dialog.getByLabel('Note (valgfri)')).toHaveValue(note);
     await dialog.getByRole('button', { name: 'Flere sæt', exact: true }).click();
     await dialog.getByRole('button', { name: 'Gem øvelse', exact: true }).press('Enter');
     await expect(dialog).toBeHidden();
@@ -357,7 +367,10 @@ test('add, replace and remove a private photo for a manual strength exercise', a
     await page.getByRole('link', { name: /Tilføj træning/ }).click();
     await page.getByLabel('Navn på træning').fill('Øvelser med foto');
 
-    const addExercise = page.getByRole('button', { name: /Tilføj øvelse/ });
+    const openManualExercise = async () => {
+      await page.getByRole('button', { name: 'Vælg øvelse', exact: true }).click();
+      await page.getByRole('button', { name: 'Øvelsen findes ikke? Opret selv' }).click();
+    };
     const dialog = page.getByRole('dialog', { name: 'Tilføj øvelse' });
     let releaseModule;
     let markModuleRequested;
@@ -370,13 +383,13 @@ test('add, replace and remove a private photo for a manual strength exercise', a
     }, { times: 1 });
 
     try {
-      await addExercise.click();
+      await openManualExercise();
       await upload('#3262dc');
       await moduleRequested;
       await expect(dialog.getByRole('status')).toHaveText('Klargør billede…');
       await dialog.getByRole('button', { name: 'Annuller', exact: true }).click();
       await expect(dialog).toBeHidden();
-      await addExercise.click();
+      await openManualExercise();
       await page.getByLabel('Navn på øvelse').fill(exercise);
       await upload('#e24b43');
       await expect(dialog.getByRole('status')).toHaveText('Klargør billede…');
@@ -495,12 +508,13 @@ test('view strength progression by exercise and period', async ({ page, evidence
 
 test('find a catalog exercise and save a timed workout', async ({ page, evidence }, testInfo) => {
   const program = `Katalogtræning ${testInfo.project.name}`;
-  const dialog = page.getByRole('dialog', { name: 'Tilføj øvelse' });
+  const dialog = page.getByRole('dialog', { name: 'Vælg øvelse' });
+  const form = page.getByRole('dialog', { name: 'Tilføj øvelse' });
   const search = dialog.getByRole('searchbox', { name: 'Søg efter en øvelse' });
   const minutes = (container) => container.getByRole('spinbutton', { name: 'Minutter' });
   const seconds = (container) => container.getByRole('spinbutton', { name: 'Sekunder' });
 
-  await evidence.step('Search English, Danish and keyboard spellings in the exercise catalog', async () => {
+  await evidence.step('Open the catalog first and search English, Danish and keyboard spellings', async () => {
     await page.goto('/login');
     await submitLogin(page, adminEmail);
     await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
@@ -509,14 +523,48 @@ test('find a catalog exercise and save a timed workout', async ({ page, evidence
     await page.getByRole('button', { name: 'Opret program', exact: true }).click();
     await page.getByRole('link', { name: /Tilføj træning/ }).click();
     await page.getByLabel('Navn på træning').fill('Katalogpas');
-    await page.getByRole('button', { name: /Tilføj øvelse/ }).click();
-    await dialog.getByRole('button', { name: 'Vælg fra katalog' }).click();
+    const openPicker = page.getByRole('button', { name: 'Vælg øvelse', exact: true });
+    const createManual = dialog.getByRole('button', { name: 'Øvelsen findes ikke? Opret selv' });
+    await page.route('**/api/strength/exercises', (route) => route.fulfill({ status: 503 }), { times: 1 });
+    await openPicker.click();
+    await expect(search).toBeFocused();
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    await expect(createManual).toBeInViewport();
+    await dialog.getByRole('button', { name: 'Prøv igen' }).click();
+    await expect(dialog.getByRole('listitem')).toHaveCount(24);
+    await search.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(openPicker).toBeFocused();
+    await openPicker.click();
+    await expect(search).toBeFocused();
+    await expect(form).toBeHidden();
+    const pickerToggle = dialog.getByRole('button', { name: 'Find øvelse', exact: true });
+    const results = dialog.getByRole('listitem');
+    await expect(results).toHaveCount(24);
+    await pickerToggle.press('Enter');
+    await expect(pickerToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(results).toHaveCount(0);
+    await search.fill('dødløft');
+    await expect(pickerToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(dialog.getByRole('button', { name: 'Vælg Deadlift', exact: true })).toBeVisible();
+    await search.clear();
+    await expect(createManual).toBeInViewport();
+    await evidence.screenshot('strength-catalog-default-picker');
+    if (testInfo.project.name === 'mobile') {
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ ...viewport, width: 360 });
+      await expect(search).toBeInViewport({ ratio: 1 });
+      await expect(createManual).toBeInViewport({ ratio: 1 });
+      expect((await createManual.boundingBox()).height).toBeGreaterThanOrEqual(44);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+      await evidence.screenshot('strength-catalog-default-picker-360');
+      await page.setViewportSize(viewport);
+    }
 
     await expect(dialog.getByText('Viser 24 af 255 øvelser', { exact: true })).toBeVisible();
     await expect(dialog.getByRole('listitem')).toHaveCount(24);
     const showMore = dialog.getByRole('button', { name: 'Vis flere øvelser' });
     await showMore.press('Enter');
-    const results = dialog.getByRole('listitem');
     await expect(results).toHaveCount(48);
     await expect(results.nth(24).getByRole('button')).toBeFocused();
 
@@ -556,25 +604,26 @@ test('find a catalog exercise and save a timed workout', async ({ page, evidence
     await evidence.screenshot('strength-expanded-catalog-danish-search');
 
     await legPress.click();
-    await expect(dialog.getByRole('spinbutton', { name: 'Vægt (kg)' })).toBeVisible();
-    await dialog.getByRole('spinbutton', { name: 'Vægt (kg)' }).fill('20');
-    await dialog.getByRole('button', { name: 'Gem øvelse' }).click();
+    await expect(form.getByLabel('Navn på øvelse')).toBeFocused();
+    await expect(form.getByLabel('Navn på øvelse')).toHaveValue('Leg Press');
+    await expect(form.getByRole('spinbutton', { name: 'Vægt (kg)' })).toBeVisible();
+    await form.getByRole('spinbutton', { name: 'Vægt (kg)' }).fill('20');
+    await form.getByRole('button', { name: 'Gem øvelse' }).click();
   });
 
   await evidence.step('Save a wall sit using minutes and seconds and reopen the workout', async () => {
-    await page.getByRole('button', { name: /Tilføj øvelse/ }).click();
-    await dialog.getByRole('button', { name: 'Vælg fra katalog' }).click();
+    await page.getByRole('button', { name: 'Vælg øvelse', exact: true }).click();
     await dialog.getByLabel('Kategori').selectOption({ label: 'Ben' });
     await search.fill('vægsidning');
     await expect(dialog.getByRole('img', { name: 'Illustration af vægsidning.', exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: 'Vælg Wall Sit', exact: true }).click();
-    await expect(dialog.getByRole('spinbutton', { name: 'Vægt (kg)' })).toHaveCount(0);
-    await minutes(dialog).fill('1');
-    await seconds(dialog).fill('15');
-    await expect(minutes(dialog)).toHaveValue('1');
-    await expect(seconds(dialog)).toHaveValue('15');
+    await expect(form.getByRole('spinbutton', { name: 'Vægt (kg)' })).toHaveCount(0);
+    await minutes(form).fill('1');
+    await seconds(form).fill('15');
+    await expect(minutes(form)).toHaveValue('1');
+    await expect(seconds(form)).toHaveValue('15');
     await evidence.screenshot('strength-expanded-catalog-wall-sit-duration');
-    await dialog.getByRole('button', { name: 'Gem øvelse' }).click();
+    await form.getByRole('button', { name: 'Gem øvelse' }).click();
     await page.getByRole('button', { name: 'Gem træning', exact: true }).click();
     await expect(page.getByRole('heading', { name: program })).toBeVisible();
 
@@ -607,11 +656,11 @@ test('enter a weight and reuse personal catalog history across programs', async 
     await page.getByRole('button', { name: 'Opret program', exact: true }).click();
     await page.getByRole('link', { name: /Tilføj træning/ }).click();
     await page.getByLabel('Navn på træning').fill('Squatpas');
-    await page.getByRole('button', { name: /Tilføj øvelse/ }).click();
+    await page.getByRole('button', { name: 'Vælg øvelse', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Vælg øvelse' });
     const dialog = page.getByRole('dialog', { name: 'Tilføj øvelse' });
-    await dialog.getByRole('button', { name: 'Vælg fra katalog' }).click();
-    await dialog.getByRole('searchbox').fill('knæbøjning');
-    await dialog.getByRole('button', { name: 'Vælg Squat', exact: true }).click();
+    await picker.getByRole('searchbox').fill('knæbøjning');
+    await picker.getByRole('button', { name: 'Vælg Squat', exact: true }).click();
     await dialog.getByRole('spinbutton', { name: 'Vægt (kg)' }).fill(plannedWeight);
     await dialog.getByRole('spinbutton', { name: 'Sæt', exact: true }).fill('2');
     await dialog.getByRole('spinbutton', { name: 'Gentagelser', exact: true }).fill('15');
