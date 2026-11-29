@@ -48,7 +48,11 @@ public sealed record CompletedWorkoutData(Guid Id, DateOnly Date, string Workout
 public sealed record StrengthProgressionDayData(DateOnly Date, decimal? MaxWeight, int? MaxRepetitions,
     decimal? VolumeKg, int? MaxDurationSeconds);
 public sealed record StrengthExerciseProgressionData(string Key, string Name, bool IsTimed,
-    IReadOnlyList<StrengthProgressionDayData> Days);
+    IReadOnlyList<StrengthProgressionDayData> Days)
+{
+    public string? CatalogExerciseId { get; init; }
+}
+public sealed record StrengthWorkoutFrequencyWeekData(DateOnly From, DateOnly Through, int Workouts);
 public enum ProgramStatus { Saved, NotFound, Invalid, Conflict, InvalidPhoto }
 public sealed record ProgramResult(ProgramStatus Status, ProgramData? Program = null);
 
@@ -56,6 +60,8 @@ public interface IStrengthProgramService
 {
     Task<IReadOnlyList<CatalogExercise>> GetCatalogAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<StrengthExerciseProgressionData>> GetProgressionAsync(string userId, int days,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<StrengthWorkoutFrequencyWeekData>> GetWorkoutFrequencyAsync(string userId, int days,
         CancellationToken cancellationToken);
     Task<StrengthOverviewData> GetOverviewAsync(string userId, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProgramData>> ListAsync(string userId, CancellationToken cancellationToken);

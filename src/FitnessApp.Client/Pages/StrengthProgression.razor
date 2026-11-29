@@ -11,34 +11,69 @@
     <header class="strength-mobile-header">
         <div>
             <h1 id="progression-title">Styrkeprogression</h1>
-            <p>Følg dine gennemførte øvelser over tid.</p>
+            <p>Følg din træningshyppighed og udviklingen i dine øvelser.</p>
         </div>
         <ProfileSettingsLink />
     </header>
 
-    <div class="strength-progression-filters">
-        <div class="strength-input-label">
-            <label for="progression-period">Periode</label>
-            <select id="progression-period" class="strength-input" @bind="days" @bind:after="LoadAsync" disabled="@loading">
-                <option value="30">Seneste 30 dage</option>
-                <option value="90">Seneste 90 dage</option>
-                <option value="365">Seneste 365 dage</option>
-            </select>
-        </div>
-        @if (exercises.Count > 0 && error is null)
-        {
-            <div class="strength-input-label">
-                <label for="progression-exercise">Øvelse</label>
-                <select @key="exercises" id="progression-exercise" class="strength-input"
-                        @bind="selectedKey" disabled="@loading">
-                    @foreach (var exercise in exercises)
-                    {
-                        <option value="@exercise.Key">@exercise.Name</option>
-                    }
-                </select>
-            </div>
-        }
+    <div class="strength-input-label strength-progression-period">
+        <label for="progression-period">Periode</label>
+        <select id="progression-period" class="strength-input" @bind="days" @bind:after="LoadAsync" disabled="@loading">
+            <option value="30">Seneste 30 dage</option>
+            <option value="90">Seneste 90 dage</option>
+            <option value="365">Seneste 365 dage</option>
+        </select>
     </div>
+
+    @if (!loading)
+    {
+        <StrengthWorkoutFrequency Weeks="weeks" Error="@frequencyError" Retry="LoadAsync" />
+        <h2>Øvelsesprogression</h2>
+        @if (error is null)
+        {
+            <div class="strength-progression-filters">
+                <div class="strength-input-label">
+                    <label for="progression-search">Søg efter en øvelse</label>
+                    <input id="progression-search" class="strength-input" type="search" maxlength="100"
+                           placeholder="Fx bænkpres" @bind="search" @bind:event="oninput" @bind:after="FilterExercises" />
+                </div>
+                <div class="strength-input-label">
+                    <label for="progression-category">Kategori</label>
+                    <select id="progression-category" class="strength-input" @bind="category" @bind:after="FilterExercises">
+                        <option value="">Alle kategorier</option>
+                        @foreach (var entry in StrengthCatalogSearch.Categories)
+                        {
+                            <option value="@entry.Key">@entry.Value</option>
+                        }
+                        @if (options.Any(option => option.Category == ManualCategory))
+                        {
+                            <option value="@ManualCategory">Egne øvelser</option>
+                        }
+                    </select>
+                </div>
+                <div class="strength-input-label">
+                    <label for="progression-exercise">Øvelse</label>
+                    <select @key="filteredOptions" id="progression-exercise" class="strength-input"
+                            @bind="selectedKey" disabled="@(filteredOptions.Length == 0)">
+                        <option value="">Find øvelse</option>
+                        @foreach (var option in filteredOptions)
+                        {
+                            <option value="@option.Key">@option.Name</option>
+                        }
+                    </select>
+                </div>
+            </div>
+            @if (catalogLoading)
+            {
+                <p role="status">Indlæser øvelseskatalog…</p>
+            }
+            else if (catalogError is not null)
+            {
+                <p role="alert">Kategorier og danske søgeord kunne ikke hentes.</p>
+                <button class="strength-secondary-button strength-progression-retry" type="button" @onclick="LoadCatalogAsync">Prøv kataloget igen</button>
+            }
+        }
+    }
 
     @if (loading)
     {
@@ -51,11 +86,10 @@
             <button class="strength-secondary-button" type="button" @onclick="LoadAsync">Prøv igen</button>
         </section>
     }
-    else if (Selected is not { Days.Count: > 0 } selected)
+    else if (Selected?.History is not { Days.Count: > 0 } selected)
     {
         <section class="strength-empty-compact" aria-label="Ingen resultater">
-            <p>@(Selected is null ? "Du har ingen gennemførte øvelser i perioden." :
-                "Du har ingen gennemførte registreringer for øvelsen i perioden.")</p>
+            <p>@EmptyExerciseMessage</p>
             <a href="/styrke">Åbn styrketræning</a>
         </section>
     }
@@ -133,33 +167,101 @@
         NumberDecimalSeparator = ",",
         NumberGroupSeparator = "."
     };
+    private const string ManualCategory = "manual";
+    private IReadOnlyList<CatalogExerciseResponse> catalog = [];
     private IReadOnlyList<StrengthExerciseProgressionResponse> exercises = [];
+    private IReadOnlyList<StrengthWorkoutFrequencyWeekResponse> weeks = [];
+    private ExerciseOption[] options = [];
+    private ExerciseOption[] filteredOptions = [];
     private int days = 90;
-    private string? selectedKey;
+    private string selectedKey = "";
+    private string category = "";
+    private string search = "";
     private string? error;
+    private string? frequencyError;
+    private string? catalogError;
     private bool loading;
-    private StrengthExerciseProgressionResponse? Selected => exercises.FirstOrDefault(exercise => exercise.Key == selectedKey);
+    private bool catalogLoading;
+    private ExerciseOption? Selected => options.FirstOrDefault(option => option.Key == selectedKey);
+    private string EmptyExerciseMessage => Selected is not null
+        ? "Du har ingen gennemførte registreringer for øvelsen i perioden."
+        : filteredOptions.Length == 0 && (category.Length > 0 || search.Length > 0) ? "Ingen øvelser matcher dine filtre."
+        : exercises.Any(exercise => exercise.Days.Count > 0) ? "Vælg en øvelse for at se din progression."
+        : "Du har ingen gennemførte øvelser i perioden.";
 
-    protected override Task OnInitializedAsync() => LoadAsync();
+    protected override Task OnInitializedAsync() => Task.WhenAll(LoadAsync(), LoadCatalogAsync());
 
     private async Task LoadAsync()
     {
         loading = true;
         error = null;
-        var result = await Programs.GetProgressionAsync(days);
-        error = result.Error;
-        if (result.Value is { } updated)
+        frequencyError = null;
+        var progressionTask = Programs.GetProgressionAsync(days);
+        var frequencyTask = Programs.GetWorkoutFrequencyAsync(days);
+        var progression = await progressionTask;
+        var frequency = await frequencyTask;
+        error = progression.Error;
+        frequencyError = frequency.Error;
+        weeks = frequency.Value ?? [];
+        if (progression.Value is { } updated)
         {
-            if (Selected is { } previous && updated.All(exercise => exercise.Key != previous.Key))
+            if (Selected?.History is { } previous && updated.All(exercise => exercise.Key != previous.Key))
             {
                 updated.Add(previous with { Days = [] });
             }
 
             exercises = updated;
-            selectedKey ??= exercises.FirstOrDefault()?.Key;
+            if (selectedKey.Length == 0)
+            {
+                selectedKey = exercises.FirstOrDefault()?.Key ?? "";
+            }
+            RebuildExerciseOptions();
         }
         loading = false;
     }
+
+    private async Task LoadCatalogAsync()
+    {
+        catalogLoading = true;
+        catalogError = null;
+        var result = await Programs.GetCatalogAsync();
+        catalogError = result.Error;
+        catalog = result.Value ?? [];
+        catalogLoading = false;
+        RebuildExerciseOptions();
+    }
+
+    private void RebuildExerciseOptions()
+    {
+        var definitions = catalog.ToDictionary(exercise => exercise.Id, StringComparer.Ordinal);
+        var historyKeys = exercises.Select(exercise => exercise.Key).ToHashSet(StringComparer.Ordinal);
+        var logged = exercises.Select(exercise =>
+        {
+            var definition = exercise.CatalogExerciseId is { } id ? definitions.GetValueOrDefault(id) : null;
+            var exerciseCategory = exercise.CatalogExerciseId is null ? ManualCategory : definition?.Category;
+            return new ExerciseOption(exercise.Key, exercise.Name, exerciseCategory, definition?.SearchAliases ?? [], exercise);
+        });
+        var unlogged = catalog.Select(exercise => new ExerciseOption(
+                $"catalog:{exercise.Id}:{(exercise.IsTimed ? "time" : "weight")}", exercise.Name, exercise.Category, exercise.SearchAliases, null))
+            .Where(option => !historyKeys.Contains(option.Key));
+        options = logged.Concat(unlogged).OrderBy(option => option.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(option => option.Key, StringComparer.Ordinal).ToArray();
+        FilterExercises();
+    }
+
+    private void FilterExercises()
+    {
+        var query = StrengthCatalogSearch.Normalize(search);
+        filteredOptions = options.Where(option => (category.Length == 0 || option.Category == category) &&
+            StrengthCatalogSearch.Matches(option.Name, option.Aliases, query)).ToArray();
+        if (filteredOptions.All(option => option.Key != selectedKey))
+        {
+            selectedKey = "";
+        }
+    }
+
+    private sealed record ExerciseOption(string Key, string Name, string? Category, IReadOnlyList<string> Aliases,
+        StrengthExerciseProgressionResponse? History);
 
     private static string Number(decimal value) => value.ToString("#,0.##", DanishNumbers);
 

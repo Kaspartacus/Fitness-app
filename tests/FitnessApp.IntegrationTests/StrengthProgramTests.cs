@@ -508,7 +508,10 @@ public sealed class StrengthProgramTests
         var second = await Create(owner, draft);
         var foreign = await Create(other, draft);
         const string path = "/api/strength/progression?days=";
+        const string frequencyPath = "/api/strength/progression/frequency?days=";
         Assert.Empty((await owner.GetFromJsonAsync<StrengthExerciseProgressionResponse[]>(path + 30))!);
+        Assert.All((await owner.GetFromJsonAsync<StrengthWorkoutFrequencyWeekResponse[]>(frequencyPath + 30))!,
+            week => Assert.Equal(0, week.Workouts));
 
         var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Copenhagen");
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zone).DateTime);
@@ -516,15 +519,19 @@ public sealed class StrengthProgramTests
         var boundary = TimeZoneInfo.ConvertTimeToUtc(firstDay.ToDateTime(TimeOnly.MinValue), zone);
         await Complete(owner, first, 22.5m, 8, 62, boundary);
         await Complete(owner, second, 30m, 6, 75, boundary.AddHours(2));
-        await Complete(owner, second, 35m, 7, 82, boundary.AddDays(3));
+        var laterDay = firstDay.AddDays(3);
+        await Complete(owner, second, 35m, 7, 82,
+            TimeZoneInfo.ConvertTimeToUtc(laterDay.ToDateTime(new TimeOnly(12, 0)), zone));
         await Complete(owner, first, 42m, 9, 90, boundary.AddSeconds(-1));
         await Complete(owner, first, 125m, 21, 300, boundary.AddHours(3), performed: false);
         await Complete(other, foreign, 300m, 22, 240, boundary.AddHours(3));
+        await Complete(owner, second, 400m, 25, 270, DateTime.UtcNow.AddHours(1));
         Assert.Equal(HttpStatusCode.NoContent,
             (await owner.DeleteAsync($"{Programs}/{first.Id}?version={first.Version}")).StatusCode);
 
         var recent = (await owner.GetFromJsonAsync<StrengthExerciseProgressionResponse[]>(path + 30))!;
         var squat = Assert.Single(recent, exercise => exercise.Key == "catalog:squat:weight");
+        Assert.Equal("squat", squat.CatalogExerciseId);
         Assert.Equal(new StrengthProgressionDayResponse(firstDay, 30m, 8, 720m, null), squat.Days[0]);
         Assert.Equal(new StrengthProgressionDayResponse(firstDay.AddDays(3), 35m, 7, 490m, null), squat.Days[1]);
         Assert.Equal(2, squat.Days.Count);
@@ -534,12 +541,28 @@ public sealed class StrengthProgramTests
         var manual = recent.Where(exercise => exercise.Key.StartsWith("manual:", StringComparison.Ordinal)).ToArray();
         Assert.Equal(2, manual.Length);
         Assert.Equal([1, 2], manual.Select(exercise => exercise.Days.Count).Order());
+        Assert.All(manual, exercise => Assert.Null(exercise.CatalogExerciseId));
 
         var earlier = (await owner.GetFromJsonAsync<StrengthExerciseProgressionResponse[]>(path + 90))!
             .Single(exercise => exercise.Key == squat.Key);
         Assert.Equal(new StrengthProgressionDayResponse(firstDay.AddDays(-1), 42m, 9, 756m, null), earlier.Days[0]);
         Assert.Equal(3, earlier.Days.Count);
         Assert.Equal(HttpStatusCode.BadRequest, (await owner.GetAsync(path + 366)).StatusCode);
+
+        var weeks = (await owner.GetFromJsonAsync<StrengthWorkoutFrequencyWeekResponse[]>(frequencyPath + 30))!;
+        Assert.Equal(firstDay, weeks[0].From);
+        Assert.Equal(today, weeks[^1].Through);
+        Assert.Equal(30, weeks.Sum(week => week.Through.DayNumber - week.From.DayNumber + 1));
+        Assert.All(weeks.Skip(1), week => Assert.Equal(DayOfWeek.Monday, week.From.DayOfWeek));
+        Assert.All(weeks, week => Assert.Equal((week == weeks[0] ? 3 : 0) +
+            (week.From <= laterDay && laterDay <= week.Through ? 1 : 0), week.Workouts));
+        Assert.Equal(5, (await owner.GetFromJsonAsync<StrengthWorkoutFrequencyWeekResponse[]>(frequencyPath + 90))!
+            .Sum(week => week.Workouts));
+        Assert.Equal(1, (await other.GetFromJsonAsync<StrengthWorkoutFrequencyWeekResponse[]>(frequencyPath + 30))!
+            .Sum(week => week.Workouts));
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.GetAsync(frequencyPath + 366)).StatusCode);
+        using var anonymous = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(frequencyPath + 30)).StatusCode);
 
         async Task Complete(HttpClient client, ProgramResponse program, decimal weight, int repetitions, int duration,
             DateTime completedAt, bool performed = true)
