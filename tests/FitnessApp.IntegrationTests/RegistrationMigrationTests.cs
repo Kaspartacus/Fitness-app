@@ -36,6 +36,8 @@ public sealed class RegistrationMigrationTests
     private const string ThemePreferenceMigration = "20261015120000_AddThemePreference";
     private const string PrivateDiaryMigration = "20261021120000_AddPrivateDiary";
     private const string StrengthExerciseCatalogMigration = "20261127060716_AddStrengthExerciseCatalog";
+    private const string ExpandStrengthExerciseCatalogMigration = "20261128110000_ExpandStrengthExerciseCatalog";
+    private const string StrengthExercisePhotosMigration = "20261128232522_AddStrengthExercisePhotos";
 
     [Fact]
     public async Task LatestMigrationAppliesToEmptyDatabase()
@@ -55,7 +57,7 @@ public sealed class RegistrationMigrationTests
                     ConsolidateNutritionGoalsAndReceiptsMigration, UserNutritionFoodsMigration,
                     NutritionFoodAdditionReceiptsMigration, NutritionRecipeAdditionReceiptsMigration,
                     NutritionRecipeCreationReceiptsMigration, ScheduledNotificationsMigration, PersistentSessionsMigration, ThemePreferenceMigration, PrivateDiaryMigration,
-                    StrengthExerciseCatalogMigration],
+                    StrengthExerciseCatalogMigration, ExpandStrengthExerciseCatalogMigration, StrengthExercisePhotosMigration],
                 await dbContext.Database.GetAppliedMigrationsAsync());
             var columns = await ReadUserColumnsAsync(databasePath);
             Assert.Contains("RegisteredAt", columns);
@@ -73,13 +75,15 @@ public sealed class RegistrationMigrationTests
             Assert.Contains("Position", await ReadColumnsAsync(databasePath, "ProgramExercises"));
             Assert.Contains("CatalogExerciseId", await ReadColumnsAsync(databasePath, "ProgramExercises"));
             Assert.Contains("DurationSeconds", await ReadColumnsAsync(databasePath, "ProgramExercises"));
+            Assert.Contains("HasPhoto", await ReadColumnsAsync(databasePath, "ProgramExercises"));
+            Assert.Contains("Content", await ReadColumnsAsync(databasePath, "ProgramExercisePhotos"));
             Assert.DoesNotContain("IsWarmUp", await ReadColumnsAsync(databasePath, "ProgramExercises"));
             Assert.Contains("ProgramId", await ReadColumnsAsync(databasePath, "ProgramWorkouts"));
             Assert.Contains("WorkoutId", await ReadColumnsAsync(databasePath, "ProgramScheduleEntries"));
             Assert.Contains("IsCompleted", await ReadColumnsAsync(databasePath, "CompletedWorkoutExercises"));
             Assert.Contains("CatalogExerciseId", await ReadColumnsAsync(databasePath, "CompletedWorkoutExercises"));
             Assert.Contains("DurationSeconds", await ReadColumnsAsync(databasePath, "CompletedWorkoutExercises"));
-            Assert.Equal(12, await dbContext.StrengthCatalog.CountAsync());
+            Assert.Equal(255, await dbContext.StrengthCatalog.CountAsync());
             Assert.Contains("CompletionId", await ReadColumnsAsync(databasePath, "CompletedWorkouts"));
             Assert.Contains("ScheduledOccurrenceDate", await ReadColumnsAsync(databasePath, "CompletedWorkouts"));
             Assert.Contains("TargetDate", await ReadColumnsAsync(databasePath, "CalendarOccurrenceMoves"));

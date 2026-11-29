@@ -141,6 +141,13 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
         return program is null ? null : Map(program);
     }
 
+    public Task<byte[]?> GetExercisePhotoAsync(string userId, Guid programId, Guid exerciseId,
+        CancellationToken cancellationToken) =>
+        (from photo in db.ProgramExercisePhotos.AsNoTracking()
+         join program in db.StrengthPrograms.AsNoTracking() on photo.ProgramId equals program.Id
+         where photo.ProgramId == programId && photo.ExerciseId == exerciseId && program.UserId == userId
+         select photo.Content).SingleOrDefaultAsync(cancellationToken);
+
     public async Task<ProgramResult> SaveAsync(string userId, Guid? id, ProgramInput input, CancellationToken cancellationToken)
     {
         var program = id is null ? null : await QueryPrograms().SingleOrDefaultAsync(
@@ -178,15 +185,23 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
             return new ProgramResult(ProgramStatus.Conflict);
         }
 
-        var previousCatalogIds = program?.Workouts.SelectMany(workout => workout.Exercises)
-            .ToDictionary(exercise => exercise.Id, exercise => exercise.CatalogExerciseId) ?? [];
+        var previousExercises = program?.Workouts.SelectMany(workout => workout.Exercises)
+            .ToDictionary(exercise => exercise.Id) ?? [];
         var exercises = input.Workouts!.SelectMany(workout => workout.Exercises!);
         // Older clients omit the catalog and duration fields. Do not let such an edit
         // silently convert an existing catalog exercise into a legacy manual entry.
         if (exercises.Any(exercise => exercise.Id is { } exerciseId && exercise.CatalogExerciseId is null &&
-            previousCatalogIds.GetValueOrDefault(exerciseId) is not null))
+            previousExercises[exerciseId].CatalogExerciseId is not null))
         {
             return new ProgramResult(ProgramStatus.Invalid);
+        }
+
+        var photoChanges = exercises.Where(exercise => exercise.PhotoChange is not null).ToArray();
+        if (photoChanges.Sum(exercise => (long)exercise.PhotoChange!.Length) > ExercisePhotoFormat.MaxSaveBytes ||
+            photoChanges.Any(exercise => exercise.CatalogExerciseId is not null ||
+                (exercise.PhotoChange!.Length > 0 && !ExercisePhotoFormat.IsSupported(exercise.PhotoChange))))
+        {
+            return new ProgramResult(ProgramStatus.InvalidPhoto);
         }
 
         var catalogIds = exercises.Select(exercise => exercise.CatalogExerciseId).OfType<string>()
@@ -202,7 +217,22 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
 
         var programId = id ?? Guid.NewGuid();
         var nextVersion = Guid.NewGuid();
-        var workouts = BuildWorkouts(programId, input.Workouts!, catalog, previousCatalogIds);
+        var workouts = BuildWorkouts(programId, input.Workouts!, catalog, previousExercises);
+        var retainedPhotoIds = new List<Guid>();
+        var replacementPhotos = new List<ProgramExercisePhoto>();
+        var savedExercises = workouts.SelectMany(workout => workout.Exercises);
+        foreach (var (exercise, saved) in exercises.Zip(savedExercises))
+        {
+            if (saved.HasPhoto && exercise.PhotoChange is { } photo)
+            {
+                replacementPhotos.Add(new ProgramExercisePhoto { ProgramId = programId, ExerciseId = saved.Id, Content = photo });
+            }
+            else if (saved.HasPhoto)
+            {
+                retainedPhotoIds.Add(saved.Id);
+            }
+        }
+
         var preservedSchedule = program?.Schedule
             .Where(entry => entry.WorkoutId is { } workoutId && workouts.Any(workout => workout.Id == workoutId))
             .Select(entry => new ProgramScheduleEntry
@@ -237,10 +267,13 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
 
             await db.ProgramScheduleEntries.Where(entry => entry.ProgramId == programId).ExecuteDeleteAsync(cancellationToken);
             await db.ProgramWorkouts.Where(workout => workout.ProgramId == programId).ExecuteDeleteAsync(cancellationToken);
+            await db.ProgramExercisePhotos.Where(photo => photo.ProgramId == programId && !retainedPhotoIds.Contains(photo.ExerciseId))
+                .ExecuteDeleteAsync(cancellationToken);
         }
 
         db.ProgramWorkouts.AddRange(workouts);
         db.ProgramScheduleEntries.AddRange(preservedSchedule);
+        db.ProgramExercisePhotos.AddRange(replacementPhotos);
 
         try
         {
@@ -517,27 +550,31 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
     }
 
     private static List<ProgramWorkout> BuildWorkouts(Guid programId, IReadOnlyList<WorkoutInput> input,
-        IReadOnlyDictionary<string, CatalogExercise> catalog, IReadOnlyDictionary<Guid, string?> previousCatalogIds) =>
+        IReadOnlyDictionary<string, CatalogExercise> catalog, IReadOnlyDictionary<Guid, ProgramExercise> previousExercises) =>
         input.Select((workout, workoutPosition) => new ProgramWorkout
         {
             Id = workout.Id ?? Guid.NewGuid(),
             ProgramId = programId,
             Name = workout.Name!.Trim(),
             Position = workoutPosition,
-            Exercises = workout.Exercises!.Select((exercise, exercisePosition) => new ProgramExercise
+            Exercises = workout.Exercises!.Select((exercise, exercisePosition) =>
             {
-                Id = exercise.Id is { } previousId && previousCatalogIds[previousId] == exercise.CatalogExerciseId
-                    ? previousId
-                    : Guid.NewGuid(),
-                WorkoutId = workout.Id ?? Guid.Empty,
-                Name = exercise.CatalogExerciseId is { } id ? catalog[id].Name : exercise.Name!.Trim(),
-                Weight = exercise.Weight,
-                Sets = exercise.Sets,
-                Repetitions = exercise.Repetitions,
-                Note = string.IsNullOrWhiteSpace(exercise.Note) ? null : exercise.Note.Trim(),
-                CatalogExerciseId = exercise.CatalogExerciseId,
-                DurationSeconds = exercise.DurationSeconds,
-                Position = exercisePosition
+                var previous = exercise.Id is { } id ? previousExercises[id] : null;
+                var retained = previous?.CatalogExerciseId == exercise.CatalogExerciseId ? previous : null;
+                return new ProgramExercise
+                {
+                    Id = retained?.Id ?? Guid.NewGuid(),
+                    WorkoutId = workout.Id ?? Guid.Empty,
+                    Name = exercise.CatalogExerciseId is { } catalogId ? catalog[catalogId].Name : exercise.Name!.Trim(),
+                    Weight = exercise.Weight,
+                    Sets = exercise.Sets,
+                    Repetitions = exercise.Repetitions,
+                    Note = string.IsNullOrWhiteSpace(exercise.Note) ? null : exercise.Note.Trim(),
+                    CatalogExerciseId = exercise.CatalogExerciseId,
+                    DurationSeconds = exercise.DurationSeconds,
+                    HasPhoto = exercise.PhotoChange is { } photo ? photo.Length > 0 : retained?.HasPhoto == true,
+                    Position = exercisePosition
+                };
             }).ToList()
         }).Select(workout =>
         {
@@ -563,7 +600,8 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
         exercise.Sets, exercise.Repetitions, exercise.Note)
     {
         CatalogExerciseId = exercise.CatalogExerciseId,
-        DurationSeconds = exercise.DurationSeconds
+        DurationSeconds = exercise.DurationSeconds,
+        HasPhoto = exercise.HasPhoto
     };
 
     private static ActiveExerciseData MapActive(ProgramExercise exercise, decimal? previousWeight = null,
@@ -573,7 +611,8 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
         {
             CatalogExerciseId = exercise.CatalogExerciseId,
             DurationSeconds = exercise.DurationSeconds,
-            PreviousDurationSeconds = previousDurationSeconds
+            PreviousDurationSeconds = previousDurationSeconds,
+            HasPhoto = exercise.HasPhoto
         };
 
     private static PlannedWorkoutData PlannedWorkout(StrengthProgram program, ProgramWorkout workout) => new(

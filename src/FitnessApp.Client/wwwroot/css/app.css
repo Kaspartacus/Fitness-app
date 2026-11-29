@@ -949,7 +949,8 @@ a:focus-visible {
 .strength-workout-copy { min-width: 0; }
 .strength-workout-title-row p { margin: 0.2rem 0 0; font-size: 0.82rem; }
 .strength-workout-actions { display: flex; align-items: center; gap: 0.45rem; }
-.strength-exercise-preview { display: flex; justify-content: space-between; gap: 1rem; margin-top: 0.78rem; color: var(--color-secondary-text); font-size: 0.87rem; }
+.strength-exercise-preview { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-top: 0.78rem; color: var(--color-secondary-text); font-size: 0.87rem; }
+.strength-exercise-preview-name { min-width: 0; margin-inline-end: auto; overflow-wrap: anywhere; }
 .strength-exercise-preview span:last-child { color: var(--strength-muted); white-space: nowrap; }
 .strength-more-exercises { margin: 0.85rem 0 0 !important; color: var(--strength-accent) !important; font-size: 0.82rem; }
 .strength-add-workout { width: 100%; margin-top: 1rem; }
@@ -1036,6 +1037,7 @@ a:focus-visible {
 .strength-exercise-dialog > button { justify-self: start; }
 .strength-catalog { display: grid; gap: 0.45rem; }
 .strength-catalog .strength-catalog-status { margin: 0.3rem 0; }
+.strength-catalog-credits { justify-self: start; padding: 0.3rem 0; font-size: 0.8rem; }
 .strength-catalog-results { display: grid; gap: 0.45rem; padding: 0; margin: 0; list-style: none; }
 .strength-catalog-entry {
     display: grid;
@@ -1047,6 +1049,13 @@ a:focus-visible {
     border-radius: 0.7rem;
 }
 .strength-catalog-image { width: clamp(3rem, 15vw, 4.5rem); height: auto; aspect-ratio: 1; object-fit: cover; border-radius: 0.4rem; }
+.strength-exercise-photo { flex: 0 0 auto; width: clamp(3rem, 15vw, 4.5rem); height: auto; aspect-ratio: 1; object-fit: contain; border-radius: 0.4rem; }
+.strength-exercise-photo-error { color: var(--strength-muted); }
+.strength-exercise-photo-field { display: grid; min-width: 0; gap: 0.4rem; }
+.strength-exercise-photo-field small { color: var(--strength-muted); }
+.strength-exercise-photo-input { width: 100%; min-width: 0; }
+.strength-exercise-photo-actions, .strength-active-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
+.strength-exercise-photo-actions { align-items: center; }
 .strength-catalog-entry p { font-size: 0.8rem; margin: 0.15rem 0 0; }
 .strength-duration-input { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.55rem; }
 .strength-stepper-grid > .strength-duration-input { grid-column: 1 / -1; }

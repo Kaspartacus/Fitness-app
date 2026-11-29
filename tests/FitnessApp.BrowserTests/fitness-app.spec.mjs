@@ -310,6 +310,124 @@ test('edit and finish a strength workout', async ({ page, evidence }, testInfo) 
   });
 });
 
+test('add, replace and remove a private photo for a manual strength exercise', async ({ page, evidence }, testInfo) => {
+  const program = `Billedtræning ${testInfo.project.name}`;
+  const exercise = 'Eget kabelpres';
+  const photo = page.getByRole('img', { name: `Billede af ${exercise}`, exact: true });
+  const file = page.getByLabel('Billede (valgfrit)', { exact: true });
+  const edit = () => page.getByRole('button', { name: `Rediger øvelsen ${exercise}`, exact: true }).click();
+  const saveExercise = () => page.getByRole('button', { name: 'Gem øvelse', exact: true }).click();
+  const saveWorkout = () => page.getByRole('button', { name: 'Gem træning', exact: true }).click();
+  const upload = async (color) => {
+    const base64 = await page.evaluate((fill) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 96;
+      canvas.height = 72;
+      const context = canvas.getContext('2d');
+      context.fillStyle = fill;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.fillStyle = '#f1f5f9';
+      context.fillRect(12, 34, 72, 4);
+      context.fillRect(16, 20, 9, 32);
+      context.fillRect(71, 20, 9, 32);
+      return canvas.toDataURL('image/png').split(',')[1];
+    }, color);
+    await file.setInputFiles({ name: 'test-workout.png', mimeType: 'image/png', buffer: Buffer.from(base64, 'base64') });
+  };
+  const expectPhoto = async (channel) => {
+    await expect(photo).toBeVisible();
+    await expect(photo).toHaveAttribute('src', /^blob:/);
+    await expect.poll(() => photo.evaluate((image, index) => {
+      if (!image.complete || image.naturalWidth !== 96) return 0;
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      return context.getImageData(4, 4, 1, 1).data[index];
+    }, channel)).toBeGreaterThan(155);
+  };
+
+  await evidence.step('Validate the file picker and save a preview with a manual exercise', async () => {
+    await page.goto('/login');
+    await submitLogin(page, adminEmail);
+    await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+    await page.goto('/styrke/opret');
+    await page.getByLabel('Navn på program').fill(program);
+    await page.getByRole('button', { name: 'Opret program', exact: true }).click();
+    await expect(page.getByRole('heading', { name: program })).toBeVisible();
+    await page.getByRole('link', { name: /Tilføj træning/ }).click();
+    await page.getByLabel('Navn på træning').fill('Øvelser med foto');
+
+    const addExercise = page.getByRole('button', { name: /Tilføj øvelse/ });
+    const dialog = page.getByRole('dialog', { name: 'Tilføj øvelse' });
+    let releaseModule;
+    let markModuleRequested;
+    const moduleGate = new Promise((resolve) => { releaseModule = resolve; });
+    const moduleRequested = new Promise((resolve) => { markModuleRequested = resolve; });
+    await page.route('**/js/strength-exercise-photo.js', async (route) => {
+      markModuleRequested();
+      await moduleGate;
+      await route.continue();
+    }, { times: 1 });
+
+    try {
+      await addExercise.click();
+      await upload('#3262dc');
+      await moduleRequested;
+      await expect(dialog.getByRole('status')).toHaveText('Klargør billede…');
+      await dialog.getByRole('button', { name: 'Annuller', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      await addExercise.click();
+      await page.getByLabel('Navn på øvelse').fill(exercise);
+      await upload('#e24b43');
+      await expect(dialog.getByRole('status')).toHaveText('Klargør billede…');
+    } finally {
+      releaseModule();
+    }
+
+    await expectPhoto(0);
+    await dialog.getByRole('button', { name: 'Gem øvelse', exact: true }).scrollIntoViewIfNeeded();
+    await evidence.screenshot('strength-custom-exercise-photo-preview');
+    await file.setInputFiles({ name: 'test.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') });
+    await expect(dialog.getByRole('alert')).toContainText('Billedet kunne ikke bruges');
+    await expectPhoto(0);
+    await saveExercise();
+    await saveWorkout();
+    await expect(page.getByRole('heading', { name: program })).toBeVisible();
+    await expectPhoto(0);
+  });
+
+  await evidence.step('Reopen the editor, replace the image and display it during training', async () => {
+    await page.getByRole('link', { name: 'Rediger', exact: true }).click();
+    await edit();
+    await expectPhoto(0);
+    await upload('#3262dc');
+    await expectPhoto(2);
+    await saveExercise();
+    await saveWorkout();
+    await expectPhoto(2);
+
+    await page.getByRole('link', { name: 'Start træning', exact: true }).click();
+    await expectPhoto(2);
+    await evidence.screenshot('strength-custom-exercise-photo-active');
+    await page.getByRole('link', { name: 'Afbryd og gå tilbage' }).click();
+    await page.getByRole('button', { name: 'Forlad uden at gemme' }).click();
+    await expectPhoto(2);
+  });
+
+  await evidence.step('Remove the photo and keep the exercise', async () => {
+    await page.getByRole('link', { name: 'Rediger', exact: true }).click();
+    await edit();
+    await expectPhoto(2);
+    await page.getByRole('button', { name: 'Fjern billede', exact: true }).click();
+    await expect(photo).toHaveCount(0);
+    await saveExercise();
+    await saveWorkout();
+    await expect(page.getByText(exercise, { exact: true })).toBeVisible();
+    await expect(photo).toHaveCount(0);
+    await evidence.screenshot('strength-custom-exercise-photo-removed');
+  });
+});
+
 test('view strength progression by exercise and period', async ({ page, evidence }, testInfo) => {
   const exercise = page.getByLabel('Øvelse', { exact: true });
   const period = page.getByLabel('Periode', { exact: true });
@@ -394,59 +512,87 @@ test('find a catalog exercise and save a timed workout', async ({ page, evidence
     await page.getByRole('button', { name: /Tilføj øvelse/ }).click();
     await dialog.getByRole('button', { name: 'Vælg fra katalog' }).click();
 
+    await expect(dialog.getByText('Viser 24 af 255 øvelser', { exact: true })).toBeVisible();
+    await expect(dialog.getByRole('listitem')).toHaveCount(24);
+    const showMore = dialog.getByRole('button', { name: 'Vis flere øvelser' });
+    await showMore.press('Enter');
+    const results = dialog.getByRole('listitem');
+    await expect(results).toHaveCount(48);
+    await expect(results.nth(24).getByRole('button')).toBeFocused();
+
+    const category = dialog.getByLabel('Kategori');
+    await category.selectOption({ label: 'Arme' });
+    await expect(results).toHaveCount(24);
+    await showMore.press('Enter');
+    await expect(showMore).toHaveCount(0);
+    await expect(results.nth(24).getByRole('button')).toBeFocused();
+    await evidence.screenshot('strength-expanded-catalog-keyboard-paging');
+    await category.selectOption({ label: 'Alle kategorier' });
+
     const deadlift = dialog.getByRole('button', { name: 'Vælg Deadlift', exact: true });
     for (const query of ['deadlift', 'dødløft', 'doedloeft']) {
       await search.fill(query);
       await expect(deadlift).toBeVisible();
     }
-    const category = dialog.getByLabel('Kategori');
-    await category.selectOption({ label: 'Ben' });
+    await category.selectOption({ label: 'Arme' });
     await expect(dialog.getByText('Ingen øvelser matcher din søgning.')).toBeVisible();
     await category.selectOption({ label: 'Hele kroppen' });
     await expect(deadlift).toBeVisible();
-    await expect(dialog.getByText('1 øvelse fundet', { exact: true })).toBeVisible();
-    const illustration = dialog.getByRole('img', { name: /vægtstang med begge hænder foran lårene/ });
+
+    await category.selectOption({ label: 'Ben' });
+    const romanianDeadlift = dialog.getByRole('button', { name: 'Vælg Romanian Deadlift', exact: true });
+    for (const query of ['rumænsk dødløft', 'rumaensk doedloeft']) {
+      await search.fill(query);
+      await expect(romanianDeadlift).toBeVisible();
+    }
+    await search.fill('benpres');
+    const legPress = dialog.getByRole('button', { name: 'Vælg Leg Press', exact: true });
+    await expect(legPress).toBeVisible();
+    const illustration = dialog.getByRole('img', { name: 'Illustration af benpres.', exact: true });
     await expect(illustration).toBeVisible();
     await expect.poll(() => illustration.evaluate((image) => image.naturalWidth)).toBeGreaterThan(0);
-    await evidence.screenshot('strength-catalog-danish-search');
+    const credits = dialog.getByRole('link', { name: /Kilder og billedkreditering/ });
+    await expect(credits).toHaveAttribute('href', '/images/exercises/attribution.html');
+    await evidence.screenshot('strength-expanded-catalog-danish-search');
 
-    await deadlift.click();
+    await legPress.click();
     await expect(dialog.getByRole('spinbutton', { name: 'Vægt (kg)' })).toBeVisible();
     await dialog.getByRole('spinbutton', { name: 'Vægt (kg)' }).fill('20');
     await dialog.getByRole('button', { name: 'Gem øvelse' }).click();
   });
 
-  await evidence.step('Save a plank using minutes and seconds and reopen the workout', async () => {
+  await evidence.step('Save a wall sit using minutes and seconds and reopen the workout', async () => {
     await page.getByRole('button', { name: /Tilføj øvelse/ }).click();
     await dialog.getByRole('button', { name: 'Vælg fra katalog' }).click();
-    await dialog.getByLabel('Kategori').selectOption({ label: 'Mave og core' });
-    await search.fill('planke');
-    await dialog.getByRole('button', { name: 'Vælg Plank', exact: true }).click();
+    await dialog.getByLabel('Kategori').selectOption({ label: 'Ben' });
+    await search.fill('vægsidning');
+    await expect(dialog.getByRole('img', { name: 'Illustration af vægsidning.', exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Vælg Wall Sit', exact: true }).click();
     await expect(dialog.getByRole('spinbutton', { name: 'Vægt (kg)' })).toHaveCount(0);
     await minutes(dialog).fill('1');
     await seconds(dialog).fill('15');
     await expect(minutes(dialog)).toHaveValue('1');
     await expect(seconds(dialog)).toHaveValue('15');
-    await evidence.screenshot('strength-catalog-plank-duration');
+    await evidence.screenshot('strength-expanded-catalog-wall-sit-duration');
     await dialog.getByRole('button', { name: 'Gem øvelse' }).click();
     await page.getByRole('button', { name: 'Gem træning', exact: true }).click();
     await expect(page.getByRole('heading', { name: program })).toBeVisible();
 
     await page.getByRole('link', { name: 'Start træning', exact: true }).click();
-    const plank = page.locator('.strength-active-card').filter({ hasText: 'Plank' });
-    await expect(minutes(plank)).toHaveValue('1');
-    await expect(seconds(plank)).toHaveValue('15');
-    await seconds(plank).fill('26');
-    await plank.getByRole('checkbox').check();
-    await expect(seconds(plank)).toHaveValue('26');
-    await expect(plank.getByRole('checkbox')).toBeChecked();
-    await evidence.screenshot('strength-catalog-active-duration');
+    const wallSit = page.locator('.strength-active-card').filter({ hasText: 'Wall Sit' });
+    await expect(minutes(wallSit)).toHaveValue('1');
+    await expect(seconds(wallSit)).toHaveValue('15');
+    await seconds(wallSit).fill('26');
+    await wallSit.getByRole('checkbox').check();
+    await expect(seconds(wallSit)).toHaveValue('26');
+    await expect(wallSit.getByRole('checkbox')).toBeChecked();
+    await evidence.screenshot('strength-expanded-catalog-active-duration');
     await page.getByRole('button', { name: 'Gem og afslut træning' }).click();
     await page.getByRole('dialog', { name: 'Afslut træning?' }).getByRole('button', { name: 'Gem træning' }).click();
     await expect(page.getByRole('heading', { name: program })).toBeVisible();
 
     await page.getByRole('link', { name: 'Start træning', exact: true }).click();
-    await expect(plank.getByText(/Sidst: .*1 min 26 sek/)).toBeVisible();
+    await expect(wallSit.getByText(/Sidst: .*1 min 26 sek/)).toBeVisible();
   });
 });
 

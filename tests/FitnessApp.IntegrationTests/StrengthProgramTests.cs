@@ -7,6 +7,7 @@ using FitnessApp.Contracts.Strength;
 using FitnessApp.Domain.Strength;
 using FitnessApp.Domain.Users;
 using FitnessApp.Infrastructure.Persistence;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -18,6 +19,9 @@ public sealed class StrengthProgramTests
 {
     private const string Programs = "/api/strength/programs";
     private const string FlatExerciseMigration = "20260910180425_AddExerciseDetails";
+    private const string StarterCatalogMigration = "20261127060716_AddStrengthExerciseCatalog";
+    private const string ExpandedCatalogMigration = "20261128110000_ExpandStrengthExerciseCatalog";
+    private const int ExpandedCatalogSize = 255;
 
     [Fact]
     public void WarmUpBooleanIsRemovedFromTheStrengthModel()
@@ -78,7 +82,221 @@ public sealed class StrengthProgramTests
             Assert.Null(exercise.DurationSeconds);
         });
         Assert.Equal(80m, workout.Exercises.Single(exercise => exercise.Name == "Squat").Weight);
-        Assert.Equal(12, await upgraded.StrengthCatalog.CountAsync());
+        Assert.Equal(ExpandedCatalogSize, await upgraded.StrengthCatalog.CountAsync());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("template")]
+    [InlineData("history")]
+    public async Task CatalogExpansionPreservesTrainingAndRollsBackOnlyWhenNewEntriesAreUnused(string? reference)
+    {
+        using var storage = new TestAppStorage();
+        var options = new DbContextOptionsBuilder<FitnessDbContext>()
+            .UseSqlite($"Data Source={storage.DatabasePath}").Options;
+        var userId = Guid.NewGuid().ToString("N");
+        var programId = Guid.NewGuid();
+        var workoutId = Guid.NewGuid();
+        var exerciseId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+        CatalogExercise[] starter;
+
+        await using (var prior = new FitnessDbContext(options))
+        {
+            await prior.GetService<IMigrator>().MigrateAsync(StarterCatalogMigration);
+            starter = await prior.StrengthCatalog.AsNoTracking().OrderBy(exercise => exercise.Id).ToArrayAsync();
+            Assert.Equal(12, starter.Length);
+            prior.Users.Add(new ApplicationUser
+            {
+                Id = userId, UserName = "catalog-history@example.test", DisplayName = "Kataloghistorik"
+            });
+            prior.StrengthPrograms.Add(new StrengthProgram
+            {
+                Id = programId, UserId = userId, Name = "Originalt program", Version = Guid.NewGuid(),
+                CreatedAt = DateTime.UtcNow, Workouts =
+                [
+                    new ProgramWorkout
+                    {
+                        Id = workoutId, ProgramId = programId, Name = "Originalt pas"
+                    }
+                ]
+            });
+            prior.CompletedWorkouts.Add(new CompletedWorkout
+            {
+                Id = completionId, CompletionId = Guid.NewGuid(), UserId = userId, ProgramId = programId,
+                WorkoutId = workoutId, WorkoutName = "Originalt pas", CompletedAt = DateTime.UtcNow, Exercises =
+                [
+                    new CompletedWorkoutExercise
+                    {
+                        Id = Guid.NewGuid(), CompletedWorkoutId = completionId, ProgramExerciseId = exerciseId,
+                        Name = "Plank", CatalogExerciseId = "plank", DurationSeconds = 37,
+                        Sets = 2, Repetitions = 1, IsCompleted = true
+                    }
+                ]
+            });
+            await prior.SaveChangesAsync();
+            await prior.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO ProgramExercises (Id, WorkoutId, Name, Weight, Sets, Repetitions, Note, Position, CatalogExerciseId, DurationSeconds)
+                VALUES ({exerciseId}, {workoutId}, {"Plank"}, {0m}, {2}, {1}, {"Original note"}, {0}, {"plank"}, {45});
+                """);
+        }
+
+        await using var upgraded = new FitnessDbContext(options);
+        await upgraded.Database.MigrateAsync();
+        var allEntries = await upgraded.StrengthCatalog.AsNoTracking().OrderBy(exercise => exercise.Id).ToArrayAsync();
+        var starterIds = starter.Select(exercise => exercise.Id).ToHashSet();
+        Assert.Equal(ExpandedCatalogSize, allEntries.Length);
+        Assert.Equal(starter, allEntries.Where(exercise => starterIds.Contains(exercise.Id)));
+        var template = await upgraded.ProgramExercises.SingleAsync(exercise => exercise.Id == exerciseId);
+        Assert.Equal("plank", template.CatalogExerciseId);
+        Assert.Equal(45, template.DurationSeconds);
+        Assert.Equal("Original note", template.Note);
+        var history = await upgraded.CompletedWorkoutExercises.SingleAsync(exercise => exercise.CompletedWorkoutId == completionId);
+        Assert.Equal(exerciseId, history.ProgramExerciseId);
+        Assert.Equal("plank", history.CatalogExerciseId);
+        Assert.Equal(37, history.DurationSeconds);
+        Assert.True(history.IsCompleted);
+
+        if (reference is null)
+        {
+            await upgraded.GetService<IMigrator>().MigrateAsync(StarterCatalogMigration);
+
+            Assert.Equal(starter, await upgraded.StrengthCatalog.AsNoTracking().OrderBy(exercise => exercise.Id).ToArrayAsync());
+            Assert.DoesNotContain(ExpandedCatalogMigration, await upgraded.Database.GetAppliedMigrationsAsync());
+        }
+        else
+        {
+            if (reference == "template")
+            {
+                template.CatalogExerciseId = "wall-sit";
+            }
+            else
+            {
+                history.CatalogExerciseId = "wall-sit";
+            }
+            await upgraded.SaveChangesAsync();
+
+            // Remove the independent photo migration before exercising the catalog rollback itself.
+            await upgraded.GetService<IMigrator>().MigrateAsync(ExpandedCatalogMigration);
+            var failure = await Assert.ThrowsAsync<SqliteException>(
+                () => upgraded.GetService<IMigrator>().MigrateAsync(StarterCatalogMigration));
+            Assert.Contains("ExpansionEntriesHaveNoTrainingReferences", failure.Message);
+
+            Assert.Equal(allEntries, await upgraded.StrengthCatalog.AsNoTracking().OrderBy(exercise => exercise.Id).ToArrayAsync());
+            Assert.Contains(ExpandedCatalogMigration, await upgraded.Database.GetAppliedMigrationsAsync());
+        }
+
+        var savedTemplate = await upgraded.ProgramExercises.Where(exercise => exercise.Id == exerciseId)
+            .Select(exercise => new { exercise.CatalogExerciseId, exercise.DurationSeconds }).SingleAsync();
+        var savedHistory = await upgraded.CompletedWorkoutExercises.AsNoTracking().SingleAsync(exercise => exercise.CompletedWorkoutId == completionId);
+        Assert.Equal(reference == "template" ? "wall-sit" : "plank", savedTemplate.CatalogExerciseId);
+        Assert.Equal(reference == "history" ? "wall-sit" : "plank", savedHistory.CatalogExerciseId);
+        Assert.Equal(45, savedTemplate.DurationSeconds);
+        Assert.Equal(37, savedHistory.DurationSeconds);
+    }
+
+    [Fact]
+    public async Task ManualExercisePhotoIsPrivateAndCanBeReplacedRemovedAndDeleted()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        using var owner = await Login(factory);
+        using var other = await Login(factory, AuthenticationConstants.AdminRole);
+        var firstPhoto = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGO4E+CGFTEMLQkASmRcgWmaC+sAAAAASUVORK5CYII=");
+        var replacement = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGMwSrmDFTEMLQkA+lVcgb/xykQAAAAASUVORK5CYII=");
+        var draft = Valid();
+        draft.Workouts![0].Exercises![0].PhotoChange = firstPhoto;
+        var program = await Create(owner, draft);
+        var workout = program.Workouts[0];
+        var exercise = workout.Exercises[0];
+        var photoUrl = $"{Programs}/{program.Id}/exercises/{exercise.Id}/photo";
+        Assert.True(exercise.HasPhoto);
+        Assert.False(workout.Exercises[1].HasPhoto);
+
+        using var firstResponse = await owner.GetAsync(photoUrl);
+        Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
+        Assert.Equal("image/png", firstResponse.Content.Headers.ContentType?.MediaType);
+        Assert.True(firstResponse.Headers.CacheControl?.NoStore);
+        Assert.Equal("nosniff", Assert.Single(firstResponse.Headers.GetValues("X-Content-Type-Options")));
+        Assert.Equal(firstPhoto, await firstResponse.Content.ReadAsByteArrayAsync());
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(photoUrl)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PutAsJsonAsync($"{Programs}/{program.Id}", Draft(program))).StatusCode);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+        var blockedRollback = await Assert.ThrowsAsync<SqliteException>(
+            () => db.GetService<IMigrator>().MigrateAsync(ExpandedCatalogMigration));
+        Assert.Contains("NoPrivateExercisePhotos", blockedRollback.Message);
+
+        var anotherProgram = await Create(owner);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await owner.GetAsync($"{Programs}/{anotherProgram.Id}/exercises/{exercise.Id}/photo")).StatusCode);
+        var forged = Draft(anotherProgram);
+        forged.Workouts![0].Exercises![0].Id = exercise.Id;
+        forged.Workouts[0].Exercises![0].PhotoChange = replacement;
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PutAsJsonAsync($"{Programs}/{anotherProgram.Id}", forged)).StatusCode);
+
+        var overview = await owner.GetStringAsync("/api/strength/overview");
+        Assert.Contains("\"hasPhoto\":true", overview);
+        Assert.DoesNotContain("photoChange", overview, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Convert.ToBase64String(firstPhoto), overview);
+        var active = await owner.GetFromJsonAsync<PlannedWorkoutResponse>($"{Programs}/{program.Id}/workouts/{workout.Id}");
+        Assert.True(active!.Exercises[0].HasPhoto);
+
+        var unchanged = Draft(program);
+        unchanged.Name = "Opdateret navn";
+        using var renameResponse = await owner.PutAsJsonAsync($"{Programs}/{program.Id}", unchanged);
+        Assert.Equal(HttpStatusCode.OK, renameResponse.StatusCode);
+        program = (await renameResponse.Content.ReadFromJsonAsync<ProgramResponse>())!;
+        Assert.True(program.Workouts[0].Exercises[0].HasPhoto);
+        Assert.Equal(firstPhoto, await owner.GetByteArrayAsync(photoUrl));
+
+        // These IDAT chunks have correct PNG lengths and CRCs, but corrupt compressed data or invalid rows.
+        var malformedPngs = new[]
+        {
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGO4E+CGFTEMLQkASmRcgB6dO30AAAAASUVORK5CYII=", // Wrong zlib checksum.
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGO4E+CGFTEMLQkASmRcgQDls052AAAAAElFTkSuQmCC", // Trailing byte in IDAT.
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGO9E+CGFbEOLQkAW/hcqeBQuyAAAAAASUVORK5CYII=", // Invalid row filter.
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGO4E+CGFTEMMQkApuVcgbW6cmYAAAAASUVORK5CYII=" // Excess decompressed data.
+        };
+        var invalidPhotos = malformedPngs.Select(Convert.FromBase64String)
+            .Concat(["<svg></svg>"u8.ToArray(), firstPhoto[..^1], new byte[1024 * 1024 + 1]]);
+        foreach (var invalid in invalidPhotos)
+        {
+            var invalidDraft = Draft(program);
+            invalidDraft.Workouts![0].Exercises![0].PhotoChange = invalid;
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PutAsJsonAsync($"{Programs}/{program.Id}", invalidDraft)).StatusCode);
+        }
+
+        var catalogDraft = Draft(program);
+        catalogDraft.Workouts![0].Exercises![0].CatalogExerciseId = "squat";
+        catalogDraft.Workouts[0].Exercises![0].PhotoChange = replacement;
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PutAsJsonAsync($"{Programs}/{program.Id}", catalogDraft)).StatusCode);
+        Assert.Equal(firstPhoto, await owner.GetByteArrayAsync(photoUrl));
+
+        async Task<ProgramResponse> ChangePhoto(ProgramResponse current, byte[] photoChange)
+        {
+            var update = Draft(current);
+            update.Workouts![0].Exercises![0].PhotoChange = photoChange;
+            using var response = await owner.PutAsJsonAsync($"{Programs}/{current.Id}", update);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return (await response.Content.ReadFromJsonAsync<ProgramResponse>())!;
+        }
+
+        var stale = program;
+        program = await ChangePhoto(program, replacement);
+        Assert.Equal(replacement, await owner.GetByteArrayAsync(photoUrl));
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PutAsJsonAsync($"{Programs}/{stale.Id}", Draft(stale))).StatusCode);
+        program = await ChangePhoto(program, []);
+        Assert.False(program.Workouts[0].Exercises[0].HasPhoto);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync(photoUrl)).StatusCode);
+
+        program = await ChangePhoto(program, firstPhoto);
+        var deleteExercise = Draft(program);
+        deleteExercise.Workouts![0].Exercises!.RemoveAt(0);
+        Assert.Equal(HttpStatusCode.OK, (await owner.PutAsJsonAsync($"{Programs}/{program.Id}", deleteExercise)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync(photoUrl)).StatusCode);
+        Assert.Equal(0, await db.Database.SqlQuery<int>($"SELECT COUNT(*) AS Value FROM ProgramExercisePhotos").SingleAsync());
+        await db.GetService<IMigrator>().MigrateAsync(ExpandedCatalogMigration);
     }
 
     [Fact]
@@ -91,11 +309,20 @@ public sealed class StrengthProgramTests
 
         var catalog = await owner.GetFromJsonAsync<CatalogExerciseResponse[]>("/api/strength/exercises");
         Assert.NotNull(catalog);
-        Assert.Equal(12, catalog.Select(exercise => exercise.Id).Distinct().Count());
+        Assert.Equal(ExpandedCatalogSize, catalog.Select(exercise => exercise.Id).Distinct().Count());
         var plank = Assert.Single(catalog, exercise => exercise.Id == "plank");
         Assert.Equal("Plank", plank.Name);
         Assert.Contains("planke", plank.SearchAliases);
         Assert.True(plank.IsTimed);
+        var wallSit = Assert.Single(catalog, exercise => exercise.Id == "wall-sit");
+        Assert.True(wallSit.IsTimed);
+        Assert.Contains("vægsidning", wallSit.SearchAliases);
+        var legPress = Assert.Single(catalog, exercise => exercise.Id == "leg-press");
+        Assert.False(legPress.IsTimed);
+        Assert.Contains("benpres", legPress.SearchAliases);
+        Assert.Contains(catalog, exercise => exercise.Id == "cable-lateral-raise" && exercise.Category == "shoulders");
+        Assert.DoesNotContain(catalog, exercise => exercise.Id is "one-arm-dumbbell-row" or "assisted-pull-up" or "running");
+        Assert.DoesNotContain(catalog, exercise => exercise.Id == "neutral-grip-pull-up");
 
         var draft = new SaveProgramRequest
         {
@@ -487,6 +714,7 @@ public sealed class StrengthProgramTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/strength/exercises")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/strength/progression?days=90")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync($"{Programs}/{program.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync($"{Programs}/{program.Id}/exercises/{program.Workouts[0].Exercises[0].Id}/photo")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PutAsJsonAsync($"{Programs}/{program.Id}/schedule", new ScheduleResponse(program.Version, Week()))).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync($"{Programs}/{program.Id}/workouts/{program.Workouts[0].Id}/complete", Completion(program.Workouts[0]))).StatusCode);
     }

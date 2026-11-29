@@ -5,9 +5,9 @@
 <section class="strength-catalog" aria-label="Øvelseskatalog">
     <label class="strength-input-label" for="strength-catalog-search">Søg efter en øvelse</label>
     <input class="strength-input" id="strength-catalog-search" type="search" maxlength="100"
-           @bind="search" @bind:event="oninput" />
+           @bind="search" @bind:event="oninput" @bind:after="ResetResultLimit" />
     <label class="strength-input-label" for="strength-catalog-category">Kategori</label>
-    <select class="strength-input" id="strength-catalog-category" @bind="category">
+    <select class="strength-input" id="strength-catalog-category" @bind="category" @bind:after="ResetResultLimit">
         <option value="">Alle kategorier</option>
         @foreach (var entry in Categories)
         {
@@ -27,31 +27,41 @@
     else
     {
         var matches = MatchingExercises();
+        var shown = Math.Min(matches.Length, resultLimit);
         <p class="strength-catalog-status" role="status">
             @(matches.Length switch
             {
                 0 => "Ingen øvelser matcher din søgning.",
                 1 => "1 øvelse fundet",
+                _ when shown < matches.Length => $"Viser {shown} af {matches.Length} øvelser",
                 _ => $"{matches.Length} øvelser fundet"
             })
         </p>
         @if (matches.Length > 0)
         {
             <ul class="strength-catalog-results">
-                @foreach (var exercise in matches)
+                @for (var index = 0; index < shown; index++)
                 {
+                    var exercise = matches[index];
+                    var resultIndex = index;
                     <li class="strength-catalog-entry" @key="exercise.Id">
                         <img class="strength-catalog-image" src="@($"/images/exercises/{exercise.Id}.webp")"
                              alt="@exercise.ImageAlt" loading="lazy" width="72" height="72" />
                         <div>
                             <strong>@exercise.Name</strong>
-                            <p>@Categories.GetValueOrDefault(exercise.Category) · @(exercise.IsTimed ? "Tid" : "Kg")</p>
+                            <p>@Categories.GetValueOrDefault(exercise.Category) · @(exercise.IsTimed ? "Tid" : "Gentagelser · kg")</p>
                         </div>
                         <button class="strength-secondary-button" type="button" aria-label="Vælg @exercise.Name"
-                                @onclick="() => Selected.InvokeAsync(exercise)">Vælg</button>
+                                @ref="resultButtons[resultIndex]" @onclick="() => Selected.InvokeAsync(exercise)">Vælg</button>
                     </li>
                 }
             </ul>
+            @if (shown < matches.Length)
+            {
+                <button class="strength-secondary-button" type="button" @onclick="ShowMore">Vis flere øvelser</button>
+            }
+            <a class="strength-catalog-credits" href="/images/exercises/attribution.html" target="_blank"
+               rel="noopener noreferrer">Kilder og billedkreditering (åbner i ny fane)</a>
         }
     }
 </section>
@@ -65,17 +75,31 @@
         ["legs"] = "Ben",
         ["arms"] = "Arme",
         ["chest"] = "Bryst",
+        ["shoulders"] = "Skuldre",
         ["core"] = "Mave og core",
         ["full-body"] = "Hele kroppen"
     };
 
+    private const int PageSize = 24;
     private IReadOnlyList<CatalogExerciseResponse> exercises = [];
+    private ElementReference[] resultButtons = [];
+    private int resultLimit = PageSize;
+    private int? focusResultIndex;
     private string search = "";
     private string category = "";
     private bool loading;
     private string? error;
 
     protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusResultIndex is { } index)
+        {
+            focusResultIndex = null;
+            await resultButtons[index].FocusAsync();
+        }
+    }
 
     private async Task LoadAsync()
     {
@@ -84,17 +108,43 @@
         var response = await Programs.GetCatalogAsync();
         loading = false;
         exercises = response.Value ?? [];
+        resultButtons = new ElementReference[exercises.Count];
         error = response.Error;
     }
 
     private CatalogExerciseResponse[] MatchingExercises()
     {
         var query = Normalize(search);
+        var keyboardQuery = FoldDanishKeyboard(query);
         return exercises.Where(exercise => (category.Length == 0 || category == exercise.Category) &&
-            (query.Length == 0 || Normalize(exercise.Name).Contains(query, StringComparison.Ordinal) ||
-             exercise.SearchAliases.Any(alias => Normalize(alias).Contains(query, StringComparison.Ordinal))))
+            (query.Length == 0 || MatchesSearch(exercise.Name, query, keyboardQuery) ||
+             exercise.SearchAliases.Any(alias => MatchesSearch(alias, query, keyboardQuery))))
+            .OrderByDescending(exercise => query.Length > 0 && Normalize(exercise.Name) == query)
             .ToArray();
     }
+
+    private void ShowMore()
+    {
+        focusResultIndex = resultLimit;
+        resultLimit += PageSize;
+    }
+
+    private void ResetResultLimit()
+    {
+        resultLimit = PageSize;
+        focusResultIndex = null;
+    }
+
+    private static bool MatchesSearch(string value, string query, string keyboardQuery)
+    {
+        var normalized = Normalize(value);
+        return normalized.Contains(query, StringComparison.Ordinal) ||
+            FoldDanishKeyboard(normalized).Contains(keyboardQuery, StringComparison.Ordinal);
+    }
+
+    private static string FoldDanishKeyboard(string value) => value
+        .Replace("oe", "o", StringComparison.Ordinal)
+        .Replace("aa", "a", StringComparison.Ordinal);
 
     private static string Normalize(string value)
     {

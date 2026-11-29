@@ -634,6 +634,9 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                     b.Property<int?>("DurationSeconds")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("HasPhoto")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -1455,6 +1458,26 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                     b.ToTable("ConsumedRefreshTokens");
                 });
 
+            modelBuilder.Entity("FitnessApp.Infrastructure.Persistence.ProgramExercisePhoto", b =>
+                {
+                    b.Property<Guid>("ExerciseId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("Content")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<Guid>("ProgramId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ExerciseId");
+
+                    b.HasIndex("ProgramId");
+
+                    b.ToTable("ProgramExercisePhotos");
+                });
+
             modelBuilder.Entity("FitnessApp.Infrastructure.Persistence.UserSession", b =>
                 {
                     b.Property<string>("Id")
@@ -1912,6 +1935,15 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                     b.HasOne("FitnessApp.Infrastructure.Persistence.UserSession", null)
                         .WithMany()
                         .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FitnessApp.Infrastructure.Persistence.ProgramExercisePhoto", b =>
+                {
+                    b.HasOne("FitnessApp.Domain.Strength.StrengthProgram", null)
+                        .WithMany()
+                        .HasForeignKey("ProgramId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
