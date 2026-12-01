@@ -21,6 +21,8 @@ public sealed class StrengthProgramClient(IHttpClientFactory factory)
 
     public Task<ProgramClientResult<List<StrengthWorkoutFrequencyWeekResponse>>> GetWorkoutFrequencyAsync(int days) =>
         Send<List<StrengthWorkoutFrequencyWeekResponse>>(HttpMethod.Get, $"api/strength/progression/frequency?days={days}");
+    public Task<ProgramClientResult<StrengthMilestonesResponse>> GetMilestonesAsync() =>
+        Send<StrengthMilestonesResponse>(HttpMethod.Get, "api/strength/milestones");
 
     public Task<ProgramClientResult<StrengthOverviewResponse>> GetOverviewAsync() =>
         Send<StrengthOverviewResponse>(HttpMethod.Get, "api/strength/overview");
