@@ -19,9 +19,6 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
         CancellationToken cancellationToken)
     {
         var (now, start, _) = ProgressionWindow(days);
-        var now = UtcNow();
-        var firstDay = CopenhagenDate(now).AddDays(1 - days);
-        var start = TimeZoneInfo.ConvertTimeToUtc(firstDay.ToDateTime(TimeOnly.MinValue), CopenhagenTimeZone);
         return GetDailyProgressionAsync(userId, start, now, cancellationToken);
     }
 

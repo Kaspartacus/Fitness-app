@@ -87,7 +87,6 @@ public sealed record StrengthExerciseProgressionResponse(string Key, string Name
     public string? CatalogExerciseId { get; init; }
 }
 public sealed record StrengthWorkoutFrequencyWeekResponse(DateOnly From, DateOnly Through, int Workouts);
-    IReadOnlyList<StrengthProgressionDayResponse> Days);
 
 public sealed record StrengthMilestonesResponse(decimal TotalVolumeKg, int VolumeGoalKg, DateOnly? VolumeEarnedOn,
     bool HasRecordBaseline, DateOnly? RecordEarnedOn)
