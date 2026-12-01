@@ -60,6 +60,14 @@ function seedStrengthProgression() {
       exercise.run(randomUUID(), id, 'Bench Press', String(weight), 2, repetitions, 0, 'bench-press', null);
       exercise.run(randomUUID(), id, 'Side Plank', '0', 2, 1, 1, 'side-plank', seconds);
     }
+    const localDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
+    const calendarDay = Date.parse(`${localDate}T00:00:00Z`);
+    for (const age of [3, 2, 1, 1]) {
+      const id = randomUUID();
+      const date = new Date(calendarDay - age * 86_400_000).toISOString().slice(0, 10);
+      session.run(id, owner, randomUUID(), randomUUID(), randomUUID(), `${date} 12:00:00`);
+      exercise.run(randomUUID(), id, 'Testøvelse', '0', 2, 1, 0, null, null);
+    }
   } finally {
     db.close();
   }

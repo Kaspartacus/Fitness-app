@@ -568,7 +568,19 @@ test('view earned strength badges and retry an interrupted load', async ({ page,
     await page.getByRole('button', { name: 'Prøv igen' }).click();
   });
 
-  await evidence.step('Check the two earned badges and their dates', async () => {
+  await evidence.step('Check the daily streak and its earned badge', async () => {
+    const streak = page.getByRole('article', { name: 'Daglig styrkestreak' });
+    await expect(streak.getByText('Optjent', { exact: true })).toBeVisible();
+    await expect(streak.locator('dd')).toHaveText([/^[34] dage$/, /^[34] dage$/]);
+    await expect(streak.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}$/);
+    const progress = streak.getByRole('progressbar', { name: 'Fremskridt mod streakbadge' });
+    await expect(progress).toHaveAttribute('max', '3');
+    await expect(progress).toHaveAttribute('value', '3');
+    await expect(streak.getByText('En dag uden træning afslutter serien ved midnat dansk tid.')).toBeVisible();
+    await evidence.screenshot('strength-streak-earned');
+  });
+
+  await evidence.step('Check the other earned badges and their dates', async () => {
     const record = page.getByRole('article', { name: 'Personlig rekord' });
     const volume = page.getByRole('article', { name: '1.000 kg løftet' });
     await expect(record.getByText('Optjent', { exact: true })).toBeVisible();
@@ -580,16 +592,33 @@ test('view earned strength badges and retry an interrupted load', async ({ page,
     const progress = volume.getByRole('progressbar', { name: 'Fremskridt mod løftet vægt' });
     await expect(progress).toHaveAttribute('max', '1000');
     await expect(progress).toHaveAttribute('value', '1000');
+    await record.scrollIntoViewIfNeeded();
     await evidence.screenshot('strength-badges-earned');
 
     if (testInfo.project.use.hasTouch) {
       await page.setViewportSize({ width: 360, height: 844 });
+      await page.evaluate(() => window.scrollTo(0, 0));
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
       await expect(page.getByRole('heading', { name: 'Styrkebadges' })).toBeVisible();
-      await evidence.screenshot('strength-badges-360');
+      await evidence.screenshot('strength-streak-360');
+      await page.setViewportSize({ width: 390, height: 844 });
     }
     await page.getByRole('link', { name: 'Tilbage til styrketræning' }).click();
     await expectStrength(page);
+  });
+
+  await evidence.step('Show progress for a synthetic profile with two qualifying days', async () => {
+    await page.route('**/api/strength/milestones', (route) => route.fulfill({ json: {
+      totalVolumeKg: 200, volumeGoalKg: 1000, volumeEarnedOn: null,
+      hasRecordBaseline: true, recordEarnedOn: null,
+      streak: { currentDays: 2, longestDays: 2, goalDays: 3, earnedOn: null },
+    } }), { times: 1 });
+    await page.getByRole('link', { name: 'Se styrkebadges' }).click();
+    const streak = page.getByRole('article', { name: 'Daglig styrkestreak' });
+    await expect(streak.getByText('Undervejs', { exact: true })).toBeVisible();
+    await expect(streak.getByText('2 af 3 dage i træk', { exact: true })).toBeVisible();
+    await expect(streak.getByRole('progressbar', { name: 'Fremskridt mod streakbadge' })).toHaveAttribute('value', '2');
+    await evidence.screenshot('strength-streak-progress');
   });
 });
 

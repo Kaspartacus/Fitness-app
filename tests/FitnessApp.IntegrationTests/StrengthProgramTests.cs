@@ -617,7 +617,7 @@ public sealed class StrengthProgramTests
         var firstDay = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-410);
         var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Copenhagen");
         const string endpoint = "/api/strength/milestones";
-        var empty = new StrengthMilestonesResponse(0, 1000, null, false, null);
+        var empty = new StrengthMilestonesResponse(0, 1000, null, false, null) { Streak = new(0, 0, 3, null) };
 
         await Complete(other, foreign, firstDay, 100m, 10, 90);
         using var emptyResponse = await owner.GetAsync(endpoint);
@@ -626,12 +626,12 @@ public sealed class StrengthProgramTests
         Assert.Equal(empty, await emptyResponse.Content.ReadFromJsonAsync<StrengthMilestonesResponse>());
         await Complete(owner, first, firstDay, 20m, 10, 45);
         await Complete(owner, second, firstDay, 30m, 5, 50);
-        Assert.Equal(new(700m, 1000, null, true, null),
+        Assert.Equal(new(700m, 1000, null, true, null) { Streak = new(0, 1, 3, null) },
             await owner.GetFromJsonAsync<StrengthMilestonesResponse>(endpoint));
 
         var volumeDate = firstDay.AddDays(1);
         await Complete(owner, second, volumeDate, 30m, 5, 50, retry: true);
-        Assert.Equal(new(1000m, 1000, volumeDate, true, null),
+        Assert.Equal(new(1000m, 1000, volumeDate, true, null) { Streak = new(0, 2, 3, null) },
             await owner.GetFromJsonAsync<StrengthMilestonesResponse>(endpoint));
 
         var recordDate = firstDay.AddDays(2);
@@ -639,14 +639,14 @@ public sealed class StrengthProgramTests
         await Complete(owner, second, firstDay.AddDays(3), 35m, 4, 65);
         await Complete(owner, second, firstDay.AddDays(1), 100m, 10, 120, performed: false);
         Assert.Equal(HttpStatusCode.NoContent, (await owner.DeleteAsync($"{Programs}/{first.Id}?version={first.Version}")).StatusCode);
-        Assert.Equal(new(1500m, 1000, volumeDate, true, recordDate),
+        Assert.Equal(new(1500m, 1000, volumeDate, true, recordDate) { Streak = new(0, 4, 3, recordDate) },
             await owner.GetFromJsonAsync<StrengthMilestonesResponse>(endpoint));
-        Assert.Equal(new(2000m, 1000, firstDay, true, null),
+        Assert.Equal(new(2000m, 1000, firstDay, true, null) { Streak = new(0, 1, 3, null) },
             await other.GetFromJsonAsync<StrengthMilestonesResponse>(endpoint));
         await Complete(other, foreign, volumeDate, 110m, 10, 90);
-        Assert.Equal(new(4200m, 1000, firstDay, true, volumeDate),
+        Assert.Equal(new(4200m, 1000, firstDay, true, volumeDate) { Streak = new(0, 2, 3, null) },
             await other.GetFromJsonAsync<StrengthMilestonesResponse>(endpoint));
-        Assert.Equal(new(1500m, 1000, volumeDate, true, recordDate),
+        Assert.Equal(new(1500m, 1000, volumeDate, true, recordDate) { Streak = new(0, 4, 3, recordDate) },
             await owner.GetFromJsonAsync<StrengthMilestonesResponse>(endpoint));
 
         async Task Complete(HttpClient client, ProgramResponse program, DateOnly day, decimal weight,
@@ -673,6 +673,76 @@ public sealed class StrengthProgramTests
             {
                 Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync(url, input)).StatusCode);
             }
+        }
+    }
+
+    [Fact]
+    public async Task DailyStreakUsesDistinctCopenhagenDaysAndRecalculatesFromSavedExercises()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        using var owner = await Login(factory);
+        using var other = await Login(factory);
+        using var anonymous = factory.CreateClient();
+        const string endpoint = "/api/strength/milestones";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(endpoint)).StatusCode);
+
+        var program = await Create(owner);
+        var foreign = await Create(other);
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Copenhagen");
+        var now = DateTime.UtcNow;
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(now, zone));
+        var yesterday = today.AddDays(-1);
+        var twoDaysAgo = Midnight(today.AddDays(-2));
+
+        await Complete(owner, program, twoDaysAgo.AddSeconds(-1));
+        await Complete(owner, program, twoDaysAgo, retry: true);
+        await Complete(owner, program, twoDaysAgo.AddHours(4));
+        await Complete(owner, program, Midnight(yesterday), performed: false);
+        await Complete(other, foreign, Midnight(yesterday));
+        await Complete(owner, program, now.AddHours(1));
+        Assert.Equal(new StrengthStreakResponse(0, 2, 3, null), await Streak(owner));
+        Assert.Equal(new StrengthStreakResponse(1, 1, 3, null), await Streak(other));
+
+        var yesterdayWorkout = await Complete(owner, program, Midnight(yesterday));
+        Assert.Equal(new StrengthStreakResponse(3, 3, 3, yesterday), await Streak(owner));
+        await Complete(owner, program, Midnight(today));
+        Assert.Equal(new StrengthStreakResponse(4, 4, 3, yesterday), await Streak(owner));
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await owner.DeleteAsync($"{Programs}/{program.Id}?version={program.Version}")).StatusCode);
+        Assert.Equal(new StrengthStreakResponse(4, 4, 3, yesterday), await Streak(owner));
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+        db.CompletedWorkouts.Remove(await db.CompletedWorkouts.SingleAsync(item => item.CompletionId == yesterdayWorkout));
+        await db.SaveChangesAsync();
+        Assert.Equal(new StrengthStreakResponse(1, 2, 3, null), await Streak(owner));
+
+        DateTime Midnight(DateOnly date) => TimeZoneInfo.ConvertTimeToUtc(date.ToDateTime(TimeOnly.MinValue), zone);
+
+        async Task<StrengthStreakResponse?> Streak(HttpClient client) =>
+            (await client.GetFromJsonAsync<StrengthMilestonesResponse>(endpoint))?.Streak;
+
+        async Task<Guid> Complete(HttpClient client, ProgramResponse template, DateTime at, bool performed = true, bool retry = false)
+        {
+            var workout = template.Workouts[0];
+            var request = Completion(workout);
+            foreach (var exercise in request.Exercises!)
+            {
+                exercise.IsCompleted = performed;
+            }
+            var url = $"{Programs}/{template.Id}/workouts/{workout.Id}/complete";
+            Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync(url, request)).StatusCode);
+            await using var updateScope = factory.Services.CreateAsyncScope();
+            var updateDb = updateScope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+            var saved = await updateDb.CompletedWorkouts.SingleAsync(item => item.CompletionId == request.CompletionId);
+            saved.CompletedAt = at;
+            await updateDb.SaveChangesAsync();
+            if (retry)
+            {
+                Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync(url, request)).StatusCode);
+            }
+            return request.CompletionId;
         }
     }
 
