@@ -1,0 +1,58 @@
+@using System.Globalization
+@using FitnessApp.Contracts.Strength
+
+<section class="strength-editor-card strength-progression-data strength-frequency" aria-labelledby="strength-frequency-title">
+    <h2 id="strength-frequency-title">Træningshyppighed</h2>
+    @if (Error is not null)
+    {
+        <p role="alert">@Error</p>
+        <button class="strength-secondary-button" type="button" @onclick="Retry">Prøv træningshyppighed igen</button>
+    }
+    else if (Total == 0)
+    {
+        <p>Du har ingen gennemførte styrketræninger i perioden.</p>
+    }
+    else
+    {
+        var peak = Weeks.Max(week => week.Workouts);
+        <p><strong>@Total</strong> @(Total == 1 ? "gennemført styrketræning" : "gennemførte styrketræninger") i perioden.</p>
+        <p>Hvert gemt træningspas tæller én gang, også når du træner flere gange samme dag.</p>
+        <div class="strength-frequency-plot" aria-hidden="true">
+            <div class="strength-frequency-axis"><span>@peak</span><span>0</span></div>
+            <div class="strength-frequency-bars">
+                @foreach (var week in Weeks)
+                {
+                    <div title="@($"{WeekLabel(week)}: {week.Workouts} træninger")">
+                        <span style="height: @BarHeight(week.Workouts, peak)%"></span>
+                    </div>
+                }
+            </div>
+        </div>
+        <div class="strength-frequency-dates" aria-hidden="true"><span>@ShortDate(Weeks[0].From)</span><span>@ShortDate(Weeks[^1].Through)</span></div>
+        <details>
+            <summary>Se træninger pr. uge</summary>
+            <table aria-label="Gennemførte styrketræninger pr. uge">
+                <thead><tr><th scope="col">Periode</th><th scope="col">Træninger</th></tr></thead>
+                <tbody>
+                    @foreach (var week in Weeks.Reverse())
+                    {
+                        <tr><th scope="row">@WeekLabel(week)</th><td>@week.Workouts</td></tr>
+                    }
+                </tbody>
+            </table>
+        </details>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<StrengthWorkoutFrequencyWeekResponse> Weeks { get; set; } = [];
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public EventCallback Retry { get; set; }
+
+    private int Total => Weeks.Sum(week => week.Workouts);
+    private static string BarHeight(int workouts, int peak) => (100d * workouts / peak).ToString("0.##", CultureInfo.InvariantCulture);
+    private static string ShortDate(DateOnly date) => date.ToString("dd.MM.", CultureInfo.InvariantCulture);
+    private static string DateText(DateOnly date) => date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
+    private static string WeekLabel(StrengthWorkoutFrequencyWeekResponse week) => week.From == week.Through
+        ? DateText(week.From) : $"{DateText(week.From)} – {DateText(week.Through)}";
+}

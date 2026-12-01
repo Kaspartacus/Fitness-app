@@ -928,6 +928,18 @@ a:focus-visible {
 .strength-progression .strength-mobile-header p { margin: 0.35rem 0 0; }
 .strength-progression-filters, .strength-progression-charts { display: grid; gap: 0.75rem; margin-bottom: 1rem; }
 .strength-progression-filters .strength-input-label, .strength-progression-filters select { min-width: 0; }
+.strength-progression-period { max-width: 20rem; margin-bottom: 1rem; }
+.strength-progression-filters { margin-top: 0.65rem; }
+.strength-progression-retry { margin-bottom: 0.75rem; }
+.strength-frequency { margin-bottom: 1.4rem; }
+.strength-frequency-plot { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.55rem; }
+.strength-frequency-axis { display: flex; flex-direction: column; justify-content: space-between; }
+.strength-frequency-axis, .strength-frequency-dates { color: var(--strength-muted); font-size: 0.73rem; }
+.strength-frequency-bars { display: flex; gap: clamp(1px, 0.35vw, 5px); height: 5.5rem; border-bottom: 1px solid var(--strength-border); }
+.strength-frequency-bars > div { display: flex; flex: 1 1 0; min-width: 0; align-items: flex-end; }
+.strength-frequency-bars span { width: 100%; background: var(--color-chart-primary); border-radius: 0.25rem 0.25rem 0 0; }
+.strength-frequency-dates { display: flex; justify-content: space-between; padding: 0.35rem 0 0.65rem 1rem; }
+.strength-frequency summary { padding: 0.45rem 0; color: var(--strength-accent); cursor: pointer; }
 .strength-progression-chart { min-width: 0; }
 .strength-progression-chart p { margin-bottom: 0.8rem; font-size: 0.84rem; }
 .strength-progression-chart p strong, .strength-progression-data p strong { color: var(--strength-text); }
@@ -950,7 +962,7 @@ a:focus-visible {
 .strength-progression-data tbody th { font-weight: 500; }
 
 @media (min-width: 42rem) {
-    .strength-progression-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+    .strength-progression-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1.2fr); }
     .strength-progression-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 

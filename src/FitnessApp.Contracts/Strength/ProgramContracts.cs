@@ -82,6 +82,11 @@ public sealed record CompletedWorkoutResponse(Guid Id, DateOnly Date, string Wor
 public sealed record StrengthProgressionDayResponse(DateOnly Date, decimal? MaxWeight, int? MaxRepetitions,
     decimal? VolumeKg, int? MaxDurationSeconds);
 public sealed record StrengthExerciseProgressionResponse(string Key, string Name, bool IsTimed,
+    IReadOnlyList<StrengthProgressionDayResponse> Days)
+{
+    public string? CatalogExerciseId { get; init; }
+}
+public sealed record StrengthWorkoutFrequencyWeekResponse(DateOnly From, DateOnly Through, int Workouts);
     IReadOnlyList<StrengthProgressionDayResponse> Days);
 
 public sealed record StrengthMilestonesResponse(decimal TotalVolumeKg, int VolumeGoalKg, DateOnly? VolumeEarnedOn,

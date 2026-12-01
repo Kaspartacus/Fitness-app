@@ -444,8 +444,13 @@ test('add, replace and remove a private photo for a manual strength exercise', a
 test('view strength progression by exercise and period', async ({ page, evidence }, testInfo) => {
   const exercise = page.getByLabel('Øvelse', { exact: true });
   const period = page.getByLabel('Periode', { exact: true });
+  const category = page.getByLabel('Kategori', { exact: true });
+  const search = page.getByRole('searchbox', { name: 'Søg efter en øvelse' });
+  const frequency = page.getByRole('region', { name: 'Træningshyppighed' });
+  const totals = () => frequency.locator('p strong');
   const results = page.getByRole('table', { name: 'Resultater pr. dag' });
   const errors = [];
+  let total90;
   page.on('pageerror', (error) => errors.push(error.name));
 
   await evidence.step('Open the dashboard link and compare weight and repetitions', async () => {
@@ -455,26 +460,59 @@ test('view strength progression by exercise and period', async ({ page, evidence
     await expect(page).toHaveURL('/progression');
     await expect(page.getByRole('heading', { name: 'Styrkeprogression' })).toBeVisible();
     await expect(period).toHaveValue('90');
+    await expect(totals()).toHaveText(/^\d+$/);
+    total90 = Number(await totals().textContent());
+    expect(total90).toBeGreaterThanOrEqual(3);
+    await expect(frequency.getByText(/Hvert gemt træningspas tæller én gang/)).toBeVisible();
+    await evidence.screenshot('strength-workout-frequency-summary');
+    const weeks = frequency.getByText('Se træninger pr. uge', { exact: true });
+    await weeks.click();
+    const weeklyTable = frequency.getByRole('table', { name: 'Gennemførte styrketræninger pr. uge' });
+    const counts = (await weeklyTable.getByRole('cell').allTextContents()).map(Number);
+    expect(counts).toContain(0);
+    expect(counts.reduce((total, count) => total + count, 0)).toBe(total90);
+    await evidence.screenshot('strength-workout-frequency-table');
+    await weeks.click();
+
+    await category.selectOption({ label: 'Bryst' });
+    await expect(exercise.locator('option', { hasText: 'Side Plank' })).toHaveCount(0);
     await exercise.selectOption({ label: 'Bench Press' });
+    await expect(exercise).toHaveValue('catalog:bench-press:weight');
     const weight = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Højeste vægt' }) });
     await expect(weight.getByText('52,5 kg', { exact: true })).toBeVisible();
+    await category.selectOption({ label: 'Alle kategorier' });
+    await search.fill('baenkpres');
+    await expect(exercise.locator('option', { hasText: 'Bench Press' }).first()).toBeAttached();
+    await expect(exercise.locator('option', { hasText: 'Side Plank' })).toHaveCount(0);
+    await exercise.selectOption({ label: 'Bench Press' });
+    await expect(exercise).toHaveValue('catalog:bench-press:weight');
+    await expect(weight.getByText('52,5 kg', { exact: true })).toBeVisible();
+    await search.evaluate((input) => input.scrollIntoView({ block: 'center' }));
+    await evidence.screenshot('strength-progression-exercise-picker');
     await expect(weight.locator('circle')).toHaveCount(3);
     await expect(page.getByRole('heading', { name: 'Flest gentagelser pr. sæt' })).toBeVisible();
     await expect(results.getByRole('cell', { name: '32,5', exact: true })).toBeVisible();
     await expect(results.getByRole('cell', { name: '10', exact: true })).toBeVisible();
     await expect(page.getByText('2.365 kg', { exact: true })).toBeVisible();
+    await weight.scrollIntoViewIfNeeded();
     await evidence.screenshot('strength-progression-weight');
   });
 
   await evidence.step('Switch to a timed exercise and verify mobile layout', async () => {
+    await search.fill('zzzzøvelse');
+    await expect(exercise).toBeDisabled();
+    await expect(page.getByText('Ingen øvelser matcher dine filtre.')).toBeVisible();
+    await search.clear();
     await exercise.selectOption({ label: 'Side Plank' });
     await expect(page.getByRole('heading', { name: 'Længste varighed' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Højeste vægt' })).toHaveCount(0);
     await expect(results.getByRole('cell', { name: '1:16', exact: true })).toBeVisible();
     await expect(results.getByRole('cell', { name: '0:38', exact: true })).toBeVisible();
+    await results.scrollIntoViewIfNeeded();
     await evidence.screenshot('strength-progression-duration');
     if (testInfo.project.use.hasTouch) {
       await page.setViewportSize({ width: 360, height: 844 });
+      await page.evaluate(() => window.scrollTo(0, 0));
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
       await expect(exercise).toBeVisible();
       await expect(page.getByRole('link', { name: 'Profil og indstillinger' })).toBeInViewport({ ratio: 1 });
@@ -483,13 +521,24 @@ test('view strength progression by exercise and period', async ({ page, evidence
   });
 
   await evidence.step('Filter historical results and retry a failed request', async () => {
+    await page.route('**/api/strength/progression/frequency?days=30', (route) =>
+      route.fulfill({ status: 503 }), { times: 1 });
     const narrow = page.waitForResponse((response) => response.url().endsWith('/api/strength/progression?days=30'));
     await period.selectOption('30');
     expect((await narrow).ok()).toBe(true);
+    await expect(frequency.getByRole('alert')).toBeVisible();
+    await frequency.getByRole('button', { name: 'Prøv træningshyppighed igen' }).click();
+    const total30 = total90 - 3;
+    if (total30 > 0) {
+      await expect(totals()).toHaveText(String(total30));
+    } else {
+      await expect(frequency.getByText('Du har ingen gennemførte styrketræninger i perioden.')).toBeVisible();
+    }
     await expect(period).toBeEnabled();
     await expect(exercise).toHaveValue('catalog:side-plank:time');
     await expect(page.getByText('Du har ingen gennemførte registreringer for øvelsen i perioden.')).toBeVisible();
     await expect(results).toHaveCount(0);
+    await page.getByRole('region', { name: 'Ingen resultater' }).scrollIntoViewIfNeeded();
     await evidence.screenshot('strength-progression-empty-period');
 
     await page.route('**/api/strength/progression?days=365', (route) =>

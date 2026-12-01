@@ -34,7 +34,20 @@ internal static class StrengthProgramEndpoints
             var progression = await service.GetProgressionAsync(Owner(user), days, ct);
             return Results.Ok(progression.Select(exercise => new StrengthExerciseProgressionResponse(exercise.Key,
                 exercise.Name, exercise.IsTimed, exercise.Days.Select(day => new StrengthProgressionDayResponse(
-                    day.Date, day.MaxWeight, day.MaxRepetitions, day.VolumeKg, day.MaxDurationSeconds)).ToArray())).ToArray());
+                    day.Date, day.MaxWeight, day.MaxRepetitions, day.VolumeKg, day.MaxDurationSeconds)).ToArray())
+                { CatalogExerciseId = exercise.CatalogExerciseId }).ToArray());
+        });
+        group.MapGet("/progression/frequency", async (int days, ClaimsPrincipal user, IStrengthProgramService service,
+            CancellationToken ct) =>
+        {
+            if (days is not (30 or 90 or 365))
+            {
+                return Results.BadRequest();
+            }
+
+            var weeks = await service.GetWorkoutFrequencyAsync(Owner(user), days, ct);
+            return Results.Ok(weeks.Select(week => new StrengthWorkoutFrequencyWeekResponse(week.From, week.Through,
+                week.Workouts)).ToArray());
         });
         group.MapGet("/overview", async (ClaimsPrincipal user, IStrengthProgramService service, CancellationToken ct) =>
             Results.Ok(Map(await service.GetOverviewAsync(Owner(user), ct))));

@@ -17,6 +17,7 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
     public Task<IReadOnlyList<StrengthExerciseProgressionData>> GetProgressionAsync(string userId, int days,
         CancellationToken cancellationToken)
     {
+        var (now, start, _) = ProgressionWindow(days);
         var now = UtcNow();
         var firstDay = CopenhagenDate(now).AddDays(1 - days);
         var start = TimeZoneInfo.ConvertTimeToUtc(firstDay.ToDateTime(TimeOnly.MinValue), CopenhagenTimeZone);
@@ -83,12 +84,46 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
                             null))
                     .ToArray();
                 return new StrengthExerciseProgressionData($"{identity}:{(key.IsTimed ? "time" : "weight")}",
-                    name, key.IsTimed, history);
+                    name, key.IsTimed, history) { CatalogExerciseId = key.CatalogId };
             })
             .OrderBy(exercise => exercise.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(exercise => exercise.Key, StringComparer.Ordinal)
             .ToArray();
     }
+
+    public async Task<IReadOnlyList<StrengthWorkoutFrequencyWeekData>> GetWorkoutFrequencyAsync(string userId, int days,
+        CancellationToken cancellationToken)
+    {
+        var (now, start, firstDay) = ProgressionWindow(days);
+        var lastDay = CopenhagenDate(now);
+        var timestamps = await db.CompletedWorkouts.AsNoTracking()
+            .Where(workout => workout.UserId == userId && workout.CompletedAt >= start && workout.CompletedAt <= now)
+            .Select(workout => workout.CompletedAt)
+            .ToListAsync(cancellationToken);
+        var counts = timestamps.GroupBy(timestamp => WeekStart(CopenhagenDate(timestamp)))
+            .ToDictionary(week => week.Key, week => week.Count());
+
+        var weeks = new List<StrengthWorkoutFrequencyWeekData>();
+        for (var monday = WeekStart(firstDay); monday <= lastDay; monday = monday.AddDays(7))
+        {
+            var sunday = monday.AddDays(6);
+            weeks.Add(new StrengthWorkoutFrequencyWeekData(monday < firstDay ? firstDay : monday,
+                sunday > lastDay ? lastDay : sunday, counts.GetValueOrDefault(monday)));
+        }
+
+        return weeks;
+    }
+
+    private (DateTime Now, DateTime Start, DateOnly FirstDay) ProgressionWindow(int days)
+    {
+        var now = UtcNow();
+        var firstDay = CopenhagenDate(now).AddDays(1 - days);
+        var start = TimeZoneInfo.ConvertTimeToUtc(firstDay.ToDateTime(TimeOnly.MinValue), CopenhagenTimeZone);
+        return (now, start, firstDay);
+    }
+
+    private static DateOnly WeekStart(DateOnly day) =>
+        day.AddDays(-((7 + (int)day.DayOfWeek - (int)DayOfWeek.Monday) % 7));
 
     public async Task<StrengthOverviewData> GetOverviewAsync(string userId, CancellationToken cancellationToken)
     {
