@@ -28,6 +28,36 @@
     else if (milestones is not null)
     {
         <div class="strength-milestones-grid">
+            @if (milestones.Streak is { } streak)
+            {
+                var earned = streak.EarnedOn.HasValue;
+                <article class="strength-editor-card strength-milestone strength-streak @(earned ? "is-earned" : null)"
+                         aria-labelledby="strength-streak-badge">
+                    <div class="strength-milestone-heading">
+                        <h2 id="strength-streak-badge">Daglig styrkestreak</h2>
+                        <span class="strength-milestone-status">@(earned ? "Optjent" : "Undervejs")</span>
+                    </div>
+                    <dl class="strength-streak-counts">
+                        <div><dt>Nuværende serie</dt><dd>@DayCount(streak.CurrentDays)</dd></div>
+                        <div><dt>Længste serie</dt><dd>@DayCount(streak.LongestDays)</dd></div>
+                    </dl>
+                    <p>Et gemt styrkepas med mindst én gennemført øvelse tæller. Flere pas samme dag tæller som én dag.</p>
+                    <p>En dag uden træning afslutter serien ved midnat dansk tid.</p>
+                    <div class="strength-milestone-progress">
+                        <progress max="@streak.GoalDays" value="@(earned ? streak.GoalDays : streak.CurrentDays)"
+                                  aria-label="Fremskridt mod streakbadge"></progress>
+                        @if (streak.EarnedOn is { } streakDate)
+                        {
+                            <p>Optjent efter @DayCount(streak.GoalDays) i træk den <time datetime="@IsoDate(streakDate)">@DisplayDate(streakDate)</time>.</p>
+                        }
+                        else
+                        {
+                            <p><strong>@streak.CurrentDays af @streak.GoalDays dage i træk</strong> til næste badge.</p>
+                        }
+                    </div>
+                </article>
+            }
+
             <article class="strength-editor-card strength-milestone @(milestones.RecordEarnedOn.HasValue ? "is-earned" : null)"
                      aria-labelledby="strength-record-badge">
                 <div class="strength-milestone-heading">
@@ -98,6 +128,7 @@
     }
 
     private static string Kg(decimal value) => $"{value.ToString("#,0.##", DanishNumbers)} kg";
+    private static string DayCount(int days) => days == 1 ? "1 dag" : $"{days} dage";
     private static string IsoDate(DateOnly date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     private static string DisplayDate(DateOnly date) => date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
 }

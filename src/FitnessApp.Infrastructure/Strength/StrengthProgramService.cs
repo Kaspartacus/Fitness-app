@@ -9,6 +9,7 @@ namespace FitnessApp.Infrastructure.Strength;
 public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider timeProvider) : IStrengthProgramService
 {
     private const int VolumeMilestoneKg = 1000;
+    private const int DailyStreakGoal = 3;
     private static readonly TimeZoneInfo CopenhagenTimeZone = FindCopenhagenTimeZone();
 
     public async Task<IReadOnlyList<CatalogExercise>> GetCatalogAsync(CancellationToken cancellationToken) =>
@@ -25,7 +26,8 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
 
     public async Task<StrengthMilestonesData> GetMilestonesAsync(string userId, CancellationToken cancellationToken)
     {
-        var history = await GetDailyProgressionAsync(userId, DateTime.MinValue, UtcNow(), cancellationToken);
+        var now = UtcNow();
+        var history = await GetDailyProgressionAsync(userId, DateTime.MinValue, now, cancellationToken);
         decimal volume = 0;
         DateOnly? volumeEarnedOn = null;
         foreach (var day in history.SelectMany(exercise => exercise.Days).Where(day => day.VolumeKg.HasValue)
@@ -45,7 +47,30 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
             return exercise.Days.Skip(1).FirstOrDefault(day => RecordMeasurement(day) > baseline)?.Date;
         }).Min();
 
-        return new StrengthMilestonesData(volume, VolumeMilestoneKg, volumeEarnedOn, history.Count > 0, recordEarnedOn);
+        var streak = CalculateStreak(history.SelectMany(exercise => exercise.Days).Select(day => day.Date),
+            CopenhagenDate(now));
+        return new StrengthMilestonesData(volume, VolumeMilestoneKg, volumeEarnedOn, history.Count > 0, recordEarnedOn, streak);
+    }
+
+    private static StrengthStreakData CalculateStreak(IEnumerable<DateOnly> trainingDays, DateOnly today)
+    {
+        DateOnly? previousDay = null;
+        DateOnly? earnedOn = null;
+        var run = 0;
+        var longest = 0;
+        foreach (var day in trainingDays.Distinct().Order())
+        {
+            run = previousDay is { } previous && day.DayNumber - previous.DayNumber == 1 ? run + 1 : 1;
+            longest = Math.Max(longest, run);
+            if (run == DailyStreakGoal)
+            {
+                earnedOn ??= day;
+            }
+            previousDay = day;
+        }
+
+        var current = previousDay is { } lastDay && today.DayNumber - lastDay.DayNumber <= 1 ? run : 0;
+        return new StrengthStreakData(current, longest, DailyStreakGoal, earnedOn);
     }
 
     private static decimal RecordMeasurement(StrengthProgressionDayData day) =>

@@ -916,6 +916,11 @@ a:focus-visible {
 .strength-milestone-progress progress { width: 100%; accent-color: var(--color-chart-primary); }
 .strength-milestone-progress p { margin: 0.25rem 0 0; }
 .strength-milestone-progress strong { color: var(--strength-text); }
+.strength-streak { grid-column: 1 / -1; }
+.strength-streak-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; margin: 0; }
+.strength-streak-counts > div { padding: 0.75rem; border: 1px solid var(--strength-border); border-radius: 0.75rem; background: var(--strength-raised); }
+.strength-streak-counts dt { color: var(--strength-muted); font-size: 0.78rem; }
+.strength-streak-counts dd { margin: 0.25rem 0 0; color: var(--strength-text); font-size: 1.22rem; font-weight: 750; }
 
 @media (min-width: 42rem) {
     .strength-milestones-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

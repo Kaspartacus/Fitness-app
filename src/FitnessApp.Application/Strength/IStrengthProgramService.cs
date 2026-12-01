@@ -47,7 +47,8 @@ public sealed record StrengthProgressionDayData(DateOnly Date, decimal? MaxWeigh
 public sealed record StrengthExerciseProgressionData(string Key, string Name, bool IsTimed,
     IReadOnlyList<StrengthProgressionDayData> Days);
 public sealed record StrengthMilestonesData(decimal TotalVolumeKg, int VolumeGoalKg, DateOnly? VolumeEarnedOn,
-    bool HasRecordBaseline, DateOnly? RecordEarnedOn);
+    bool HasRecordBaseline, DateOnly? RecordEarnedOn, StrengthStreakData Streak);
+public sealed record StrengthStreakData(int CurrentDays, int LongestDays, int GoalDays, DateOnly? EarnedOn);
 public enum ProgramStatus { Saved, NotFound, Invalid, Conflict }
 public sealed record ProgramResult(ProgramStatus Status, ProgramData? Program = null);
 

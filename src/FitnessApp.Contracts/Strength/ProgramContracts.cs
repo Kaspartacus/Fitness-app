@@ -81,4 +81,8 @@ public sealed record StrengthExerciseProgressionResponse(string Key, string Name
     IReadOnlyList<StrengthProgressionDayResponse> Days);
 
 public sealed record StrengthMilestonesResponse(decimal TotalVolumeKg, int VolumeGoalKg, DateOnly? VolumeEarnedOn,
-    bool HasRecordBaseline, DateOnly? RecordEarnedOn);
+    bool HasRecordBaseline, DateOnly? RecordEarnedOn)
+{
+    public StrengthStreakResponse? Streak { get; init; }
+}
+public sealed record StrengthStreakResponse(int CurrentDays, int LongestDays, int GoalDays, DateOnly? EarnedOn);

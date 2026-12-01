@@ -21,7 +21,11 @@ internal static class StrengthProgramEndpoints
         {
             var milestones = await service.GetMilestonesAsync(Owner(user), ct);
             return Results.Ok(new StrengthMilestonesResponse(milestones.TotalVolumeKg, milestones.VolumeGoalKg,
-                milestones.VolumeEarnedOn, milestones.HasRecordBaseline, milestones.RecordEarnedOn));
+                milestones.VolumeEarnedOn, milestones.HasRecordBaseline, milestones.RecordEarnedOn)
+            {
+                Streak = new StrengthStreakResponse(milestones.Streak.CurrentDays, milestones.Streak.LongestDays,
+                    milestones.Streak.GoalDays, milestones.Streak.EarnedOn)
+            });
         });
         group.MapGet("/progression", async (int days, ClaimsPrincipal user, IStrengthProgramService service,
             CancellationToken ct) =>
