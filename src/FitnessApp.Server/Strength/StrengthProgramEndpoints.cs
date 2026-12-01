@@ -45,6 +45,14 @@ internal static class StrengthProgramEndpoints
         group.MapGet("/programs/{id:guid}", async Task<Results<Ok<ProgramResponse>, NotFound<object>>>
             (Guid id, ClaimsPrincipal user, IStrengthProgramService service, CancellationToken ct) =>
             (await service.GetAsync(Owner(user), id, ct)) is { } program ? TypedResults.Ok(Map(program)) : TypedResults.NotFound(Missing()));
+        group.MapGet("/programs/{id:guid}/exercises/{exerciseId:guid}/photo", async (Guid id, Guid exerciseId,
+            ClaimsPrincipal user, IStrengthProgramService service, HttpContext context, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "private, no-store";
+            context.Response.Headers.XContentTypeOptions = "nosniff";
+            var image = await service.GetExercisePhotoAsync(Owner(user), id, exerciseId, ct);
+            return image is null ? Results.NotFound() : Results.Bytes(image, "image/png");
+        });
         group.MapPut("/programs/{id:guid}", (Guid id, SaveProgramRequest request, ClaimsPrincipal user,
             IStrengthProgramService service, CancellationToken ct) => Save(id, request, user, service, ct));
         group.MapDelete("/programs/{id:guid}", async (Guid id, Guid version, ClaimsPrincipal user,
@@ -86,7 +94,8 @@ internal static class StrengthProgramEndpoints
                     exercise.Name, exercise.Weight, exercise.Sets, exercise.Repetitions, exercise.Note)
                 {
                     CatalogExerciseId = exercise.CatalogExerciseId,
-                    DurationSeconds = exercise.DurationSeconds
+                    DurationSeconds = exercise.DurationSeconds,
+                    PhotoChange = exercise.PhotoChange
                 }).ToArray())).ToArray()), ct);
         return result.Status == ProgramStatus.Saved
             ? id is null ? Results.Created($"/api/strength/programs/{result.Program!.Id}", Map(result.Program)) : Results.Ok(Map(result.Program!))
@@ -101,6 +110,10 @@ internal static class StrengthProgramEndpoints
         {
             title = "Programmet er ændret i en anden fane. Genindlæs for at se den nyeste version."
         }),
+        ProgramStatus.InvalidPhoto => Results.ValidationProblem(new Dictionary<string, string[]>
+        {
+            ["PhotoChange"] = ["Billedet er ugyldigt, eller de nye billeder fylder for meget til at blive gemt på én gang."]
+        }, statusCode: StatusCodes.Status422UnprocessableEntity),
         _ => Results.ValidationProblem(new Dictionary<string, string[]>
         {
             ["Program"] = ["Angiv et programnavn, gyldige træninger og gyldige øvelser. Kontrollér navn, vægt, sæt og gentagelser."]
@@ -126,7 +139,8 @@ internal static class StrengthProgramEndpoints
         exercise.Sets, exercise.Repetitions, exercise.Note)
     {
         CatalogExerciseId = exercise.CatalogExerciseId,
-        DurationSeconds = exercise.DurationSeconds
+        DurationSeconds = exercise.DurationSeconds,
+        HasPhoto = exercise.HasPhoto
     };
 
     private static PlannedWorkoutResponse Map(PlannedWorkoutData workout) => new(workout.ProgramId, workout.ProgramName,
@@ -138,7 +152,8 @@ internal static class StrengthProgramEndpoints
     {
         CatalogExerciseId = exercise.CatalogExerciseId,
         DurationSeconds = exercise.DurationSeconds,
-        PreviousDurationSeconds = exercise.PreviousDurationSeconds
+        PreviousDurationSeconds = exercise.PreviousDurationSeconds,
+        HasPhoto = exercise.HasPhoto
     };
 
     private static CompletedWorkoutResponse Map(CompletedWorkoutData workout) => new(workout.Id, workout.Date,

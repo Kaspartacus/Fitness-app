@@ -21,6 +21,7 @@ public sealed class FitnessDbContext(DbContextOptions<FitnessDbContext> options)
     public DbSet<StrengthProgram> StrengthPrograms => Set<StrengthProgram>();
     public DbSet<ProgramWorkout> ProgramWorkouts => Set<ProgramWorkout>();
     public DbSet<ProgramExercise> ProgramExercises => Set<ProgramExercise>();
+    internal DbSet<ProgramExercisePhoto> ProgramExercisePhotos => Set<ProgramExercisePhoto>();
     public DbSet<CatalogExercise> StrengthCatalog => Set<CatalogExercise>();
     public DbSet<ProgramScheduleEntry> ProgramScheduleEntries => Set<ProgramScheduleEntry>();
     public DbSet<CompletedWorkout> CompletedWorkouts => Set<CompletedWorkout>();
@@ -111,6 +112,13 @@ public sealed class FitnessDbContext(DbContextOptions<FitnessDbContext> options)
             entity.Property(e => e.Note).HasMaxLength(250);
             entity.Property(e => e.CatalogExerciseId).HasMaxLength(60);
             entity.HasIndex(e => new { e.WorkoutId, e.Position }).IsUnique();
+        });
+        builder.Entity<ProgramExercisePhoto>(entity =>
+        {
+            entity.HasKey(photo => photo.ExerciseId);
+            entity.Property(photo => photo.Content).IsRequired();
+            entity.HasOne<StrengthProgram>().WithMany().HasForeignKey(photo => photo.ProgramId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
         builder.Entity<CatalogExercise>(entity =>
         {

@@ -31,6 +31,7 @@ public sealed class ProgramExercise
     public string? Note { get; set; }
     public string? CatalogExerciseId { get; set; }
     public int? DurationSeconds { get; set; }
+    public bool HasPhoto { get; set; }
     public int Position { get; set; }
 }
 

@@ -27,7 +27,11 @@
             @foreach (var log in logs)
             {
                 <article class="strength-active-card" @key="log.ProgramExerciseId">
-                    <label class="strength-completion-row"><input type="checkbox" @bind="log.IsCompleted" /><span><strong>@log.Name</strong><small>@PerformanceLabel(log)</small></span></label>
+                    <div class="strength-active-heading">
+                        <label class="strength-completion-row"><input type="checkbox" @bind="log.IsCompleted" /><span><strong>@log.Name</strong><small>@PerformanceLabel(log)</small></span></label>
+                        <StrengthExerciseImage Name="@log.Name" ProgramId="ProgramId" ExerciseId="log.ProgramExerciseId"
+                                               CatalogExerciseId="@log.CatalogExerciseId" HasPhoto="log.HasPhoto" />
+                    </div>
                     @if (!string.IsNullOrWhiteSpace(log.Note))
                     {
                         <p class="strength-active-note">@log.Note</p>
@@ -247,6 +251,8 @@
     private sealed class WorkoutLog(ActiveExerciseResponse exercise)
     {
         public Guid ProgramExerciseId { get; } = exercise.Id;
+        public string? CatalogExerciseId { get; } = exercise.CatalogExerciseId;
+        public bool HasPhoto { get; } = exercise.HasPhoto;
         public string Name { get; } = exercise.Name;
         public string? Note { get; } = exercise.Note;
         public decimal PlannedWeight { get; } = exercise.Weight;

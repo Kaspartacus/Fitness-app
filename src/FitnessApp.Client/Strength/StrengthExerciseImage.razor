@@ -1,0 +1,114 @@
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+@inject StrengthProgramClient Programs
+
+@if (CatalogExerciseId is { } catalogId)
+{
+    <img class="strength-exercise-photo" src="@($"/images/exercises/{catalogId}.webp")" alt="Billede af @Name"
+         width="72" height="72" loading="lazy" />
+}
+else if (photoUrl is not null && !failed)
+{
+    <img class="strength-exercise-photo" src="@photoUrl" alt="Billede af @Name"
+         width="72" height="72" @onerror="() => failed = true" />
+}
+else if (failed)
+{
+    <small class="strength-exercise-photo-error">Billedet kunne ikke vises.</small>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Name { get; set; } = "";
+    [Parameter] public string? CatalogExerciseId { get; set; }
+    [Parameter] public Guid ProgramId { get; set; }
+    [Parameter] public Guid? ExerciseId { get; set; }
+    [Parameter] public Guid? ProgramVersion { get; set; }
+    [Parameter] public bool HasPhoto { get; set; }
+    [Parameter] public byte[]? DraftPhoto { get; set; }
+
+    private (Guid ProgramId, Guid? ExerciseId, Guid? Version, string? CatalogId, bool HasPhoto, byte[]? Draft)? source;
+    private CancellationTokenSource? pending;
+    private string? photoUrl;
+    private bool failed;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var next = (ProgramId, ExerciseId, ProgramVersion, CatalogExerciseId, HasPhoto, DraftPhoto);
+        if (source == next)
+        {
+            return;
+        }
+
+        source = next;
+        pending?.Cancel();
+        using var request = new CancellationTokenSource();
+        pending = request;
+        failed = false;
+        try
+        {
+            await ClearPhotoUrlAsync();
+            if (request.IsCancellationRequested || next.CatalogExerciseId is not null ||
+                (next.DraftPhoto is null && !next.HasPhoto) || next.DraftPhoto is [])
+            {
+                return;
+            }
+
+            var bytes = next.DraftPhoto ?? (next.ExerciseId is { } id
+                ? await Programs.GetExercisePhotoAsync(next.ProgramId, id, request.Token)
+                : null);
+            if (request.IsCancellationRequested)
+            {
+                return;
+            }
+            if (bytes is not { Length: > 0 })
+            {
+                failed = true;
+                return;
+            }
+
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/strength-exercise-photo.js");
+            if (request.IsCancellationRequested)
+            {
+                return;
+            }
+            var url = await module.InvokeAsync<string>("createPhotoUrl", bytes);
+            if (request.IsCancellationRequested)
+            {
+                await JS.InvokeVoidAsync("URL.revokeObjectURL", url);
+            }
+            else
+            {
+                photoUrl = url;
+            }
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or JSException)
+        {
+            if (!request.IsCancellationRequested)
+            {
+                failed = true;
+            }
+        }
+        finally
+        {
+            if (pending == request)
+            {
+                pending = null;
+            }
+        }
+    }
+
+    private async ValueTask ClearPhotoUrlAsync()
+    {
+        if (photoUrl is { } previous)
+        {
+            photoUrl = null;
+            await JS.InvokeVoidAsync("URL.revokeObjectURL", previous);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        pending?.Cancel();
+        await ClearPhotoUrlAsync();
+    }
+}

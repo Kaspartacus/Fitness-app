@@ -31,6 +31,23 @@ public sealed class StrengthProgramClient(IHttpClientFactory factory)
     public Task<ProgramClientResult<ProgramResponse>> GetAsync(Guid id) =>
         Send<ProgramResponse>(HttpMethod.Get, $"api/strength/programs/{id}");
 
+    public async Task<byte[]?> GetExercisePhotoAsync(Guid programId, Guid exerciseId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var client = factory.CreateClient(AuthenticationClient.ClientName);
+            using var response = await client.GetAsync($"api/strength/programs/{programId}/exercises/{exerciseId}/photo",
+                cancellationToken);
+            return response.IsSuccessStatusCode && response.Content.Headers.ContentType?.MediaType == "image/png"
+                ? await response.Content.ReadAsByteArrayAsync(cancellationToken)
+                : null;
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
     public Task<ProgramClientResult<ProgramResponse>> SaveAsync(Guid? id, SaveProgramRequest request) =>
         Send<ProgramResponse>(id is null ? HttpMethod.Post : HttpMethod.Put,
             id is null ? "api/strength/programs" : $"api/strength/programs/{id}", request);
@@ -85,6 +102,8 @@ public sealed class StrengthProgramClient(IHttpClientFactory factory)
                     "Programmet er ændret i en anden fane. Dit udkast er bevaret. Genindlæs for at se den nyeste version.", Conflict: true),
                 HttpStatusCode.BadRequest => new(default,
                     "Kontrollér program, træninger, øvelser, vægt, sæt, gentagelser og planen, og prøv igen."),
+                HttpStatusCode.UnprocessableEntity => new(default,
+                    "Et billede er ugyldigt, eller de nye billeder fylder for meget til at blive gemt på én gang."),
                 HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => new(default,
                     "Du skal være logget ind med en godkendt konto."),
                 _ => new(default, "Kunne ikke kontakte serveren. Kontrollér forbindelsen, og prøv igen.")

@@ -24,6 +24,8 @@ public sealed class ExerciseRequest
     public string? Note { get; set; }
     public string? CatalogExerciseId { get; set; }
     public int? DurationSeconds { get; set; }
+    /// <summary>Omit to retain a saved photo, send an empty array to remove it, or provide a new PNG.</summary>
+    public byte[]? PhotoChange { get; set; }
 }
 
 public sealed record CatalogExerciseResponse(string Id, string Name, string Category,
@@ -32,6 +34,7 @@ public sealed record ExerciseResponse(Guid Id, string Name, decimal Weight, int 
 {
     public string? CatalogExerciseId { get; init; }
     public int? DurationSeconds { get; init; }
+    public bool HasPhoto { get; init; }
 }
 public sealed record WorkoutResponse(Guid Id, string Name, IReadOnlyList<ExerciseResponse> Exercises);
 public sealed record ProgramResponse(Guid Id, string Name, Guid Version, IReadOnlyList<WorkoutResponse> Workouts);
@@ -45,6 +48,7 @@ public sealed record ActiveExerciseResponse(Guid Id, string Name, decimal Weight
     public string? CatalogExerciseId { get; init; }
     public int? DurationSeconds { get; init; }
     public int? PreviousDurationSeconds { get; init; }
+    public bool HasPhoto { get; init; }
 }
 public sealed record StrengthOverviewResponse(IReadOnlyList<ProgramResponse> Programs, PlannedWorkoutResponse? Today);
 

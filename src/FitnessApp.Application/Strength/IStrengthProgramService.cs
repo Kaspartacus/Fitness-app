@@ -6,6 +6,7 @@ public sealed record ExerciseInput(Guid? Id, string? Name, decimal Weight, int S
 {
     public string? CatalogExerciseId { get; init; }
     public int? DurationSeconds { get; init; }
+    public byte[]? PhotoChange { get; init; }
 }
 public sealed record WorkoutInput(Guid? Id, string? Name, IReadOnlyList<ExerciseInput>? Exercises);
 public sealed record ProgramInput(string? Name, Guid? Version, IReadOnlyList<WorkoutInput>? Workouts);
@@ -13,6 +14,7 @@ public sealed record ExerciseData(Guid Id, string Name, decimal Weight, int Sets
 {
     public string? CatalogExerciseId { get; init; }
     public int? DurationSeconds { get; init; }
+    public bool HasPhoto { get; init; }
 }
 public sealed record ActiveExerciseData(Guid Id, string Name, decimal Weight, int Sets, int Repetitions, string? Note,
     decimal? PreviousWeight, int? PreviousSets, int? PreviousRepetitions)
@@ -20,6 +22,7 @@ public sealed record ActiveExerciseData(Guid Id, string Name, decimal Weight, in
     public string? CatalogExerciseId { get; init; }
     public int? DurationSeconds { get; init; }
     public int? PreviousDurationSeconds { get; init; }
+    public bool HasPhoto { get; init; }
 }
 public sealed record WorkoutData(Guid Id, string Name, IReadOnlyList<ExerciseData> Exercises);
 public sealed record ProgramData(Guid Id, string Name, Guid Version, IReadOnlyList<WorkoutData> Workouts);
@@ -60,6 +63,7 @@ public interface IStrengthProgramService
     Task<StrengthOverviewData> GetOverviewAsync(string userId, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProgramData>> ListAsync(string userId, CancellationToken cancellationToken);
     Task<ProgramData?> GetAsync(string userId, Guid id, CancellationToken cancellationToken);
+    Task<byte[]?> GetExercisePhotoAsync(string userId, Guid programId, Guid exerciseId, CancellationToken cancellationToken);
     Task<ProgramResult> SaveAsync(string userId, Guid? id, ProgramInput input, CancellationToken cancellationToken);
     Task<ProgramStatus> DeleteAsync(string userId, Guid id, Guid version, CancellationToken cancellationToken);
     Task<ScheduleData?> GetScheduleAsync(string userId, Guid programId, CancellationToken cancellationToken);

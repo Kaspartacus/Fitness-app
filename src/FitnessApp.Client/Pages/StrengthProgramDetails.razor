@@ -55,8 +55,11 @@
                         </div>
                         @foreach (var exercise in workout.Exercises.Take(3))
                         {
-                            <div class="strength-exercise-preview">
-                                <span>@exercise.Name</span>
+                            <div class="strength-exercise-preview" @key="exercise.Id">
+                                <StrengthExerciseImage Name="@exercise.Name" ProgramId="Id" ExerciseId="exercise.Id"
+                                                       ProgramVersion="program.Version" CatalogExerciseId="@exercise.CatalogExerciseId"
+                                                       HasPhoto="exercise.HasPhoto" />
+                                <span class="strength-exercise-preview-name">@exercise.Name</span>
                                 <span>@exercise.Sets × @(exercise.DurationSeconds is { } duration
                                     ? StrengthDurationInput.Format(duration) : exercise.Repetitions.ToString())</span>
                             </div>

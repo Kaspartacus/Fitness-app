@@ -141,13 +141,45 @@
                     </div>
                     <label class="strength-input-label" for="exercise-note">Note (valgfri)</label>
                     <textarea class="strength-textarea" id="exercise-note" maxlength="250" rows="3" @bind="exerciseDraft.Note" @bind:event="oninput" @bind:after="MarkExerciseDirty" placeholder="Kort note til øvelsen"></textarea>
+                    @if (exerciseDraft.CatalogExerciseId is null)
+                    {
+                        <div class="strength-exercise-photo-field">
+                            <label class="strength-input-label" for="exercise-photo">Billede (valgfrit)</label>
+                            <input class="strength-input strength-exercise-photo-input" id="exercise-photo" type="file"
+                                   accept="image/jpeg,image/png,image/webp" aria-describedby="exercise-photo-help"
+                                   @ref="photoInput" @onchange="PrepareExercisePhotoAsync" disabled="@photoProcessing" />
+                            <small id="exercise-photo-help">JPEG, PNG eller WebP, højst 8 MB.</small>
+                            @if (photoProcessing)
+                            {
+                                <p role="status">Klargør billede…</p>
+                            }
+                            @if (photoError is not null)
+                            {
+                                <p class="strength-field-error" role="alert">@photoError</p>
+                            }
+                            @if (DraftHasPhoto)
+                            {
+                                <div class="strength-exercise-photo-actions">
+                                    <StrengthExerciseImage Name="@(exerciseDraft.Name ?? "øvelsen")" ProgramId="ProgramId"
+                                                           ExerciseId="exerciseDraft.Id" HasPhoto="HasSavedPhoto"
+                                                           DraftPhoto="exerciseDraft.PhotoChange" />
+                                    <button class="strength-secondary-button" type="button" @onclick="RemoveExercisePhoto"
+                                            disabled="@photoProcessing">Fjern billede</button>
+                                </div>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <StrengthExerciseImage Name="@(exerciseDraft.Name ?? "øvelsen")" CatalogExerciseId="@exerciseDraft.CatalogExerciseId" />
+                    }
                     @if (exerciseError is not null)
                     {
                         <p class="strength-field-error" role="alert">@exerciseError</p>
                     }
                     <div class="app-modal-actions">
                         <button class="strength-quiet-button" type="button" @onclick="RequestCloseExerciseModal">Annuller</button>
-                        <button class="strength-primary-button" type="submit">Gem øvelse</button>
+                        <button class="strength-primary-button" type="submit" disabled="@photoProcessing">Gem øvelse</button>
                     </div>
                 </form>
             }
@@ -201,15 +233,21 @@
     private string? pendingExerciseNavigationUrl;
     private string? error;
     private string? exerciseError;
+    private string? photoError;
+    private bool photoProcessing;
     private string? saveError;
     private string? reorderStatus;
     private ElementReference editor;
+    private ElementReference photoInput;
     private DotNetObjectReference<StrengthWorkoutEditor>? editorReference;
     private IJSObjectReference? reorderBinding;
     private bool disposed;
 
     private string ExerciseModalTitle => editingIndex is null ? "Tilføj øvelse" : "Rediger øvelse";
     private bool HasExerciseToDelete => deleteExerciseIndex is not null;
+    private bool HasSavedPhoto => exerciseDraft.Id is { } id && program?.Workouts
+        .SelectMany(workout => workout.Exercises).Any(exercise => exercise.Id == id && exercise.HasPhoto) == true;
+    private bool DraftHasPhoto => exerciseDraft.PhotoChange is { } photo ? photo.Length > 0 : HasSavedPhoto;
     private string ExerciseDeleteDescription => deleteExerciseIndex is { } index && index < workoutDraft.Exercises!.Count
         ? $"Vil du slette øvelsen {workoutDraft.Exercises[index].Name}?"
         : "Vil du slette øvelsen?";
@@ -328,7 +366,7 @@
 
     private void SaveExercise()
     {
-        if (busy)
+        if (busy || photoProcessing)
         {
             return;
         }
@@ -350,6 +388,7 @@
             exercise.Note = exerciseDraft.Note;
             exercise.CatalogExerciseId = exerciseDraft.CatalogExerciseId;
             exercise.DurationSeconds = exerciseDraft.DurationSeconds;
+            exercise.PhotoChange = exerciseDraft.PhotoChange;
         }
         else
         {
@@ -367,6 +406,8 @@
             var wasTimed = exerciseDraft.DurationSeconds is not null;
             exerciseDraft.CatalogExerciseId = definition.Id;
             exerciseDraft.Name = definition.Name;
+            exerciseDraft.PhotoChange = null;
+            photoError = null;
             exerciseDraft.DurationSeconds = definition.IsTimed ? exerciseDraft.DurationSeconds ?? 30 : null;
             if (definition.IsTimed)
             {
@@ -380,6 +421,55 @@
             MarkExerciseDirty();
         }
         catalogOpen = false;
+    }
+
+    private async Task PrepareExercisePhotoAsync()
+    {
+        var draft = exerciseDraft;
+        var input = photoInput;
+        photoProcessing = true;
+        photoError = null;
+
+        byte[]? photo = null;
+        try
+        {
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/strength-exercise-photo.js");
+            if (ReferenceEquals(draft, exerciseDraft) && !disposed && !catalogOpen &&
+                draft.CatalogExerciseId is null && input.Id == photoInput.Id)
+            {
+                photo = await module.InvokeAsync<byte[]?>("preparePhoto", input);
+            }
+        }
+        catch (Exception exception) when (exception is JSException or OperationCanceledException)
+        {
+            // Use the same feedback if the browser cannot process the image.
+        }
+
+        if (!ReferenceEquals(draft, exerciseDraft) || disposed)
+        {
+            return;
+        }
+
+        photoProcessing = false;
+        if (catalogOpen || draft.CatalogExerciseId is not null || input.Id != photoInput.Id)
+        {
+            return;
+        }
+        if (photo is not { Length: > 0 })
+        {
+            photoError = "Billedet kunne ikke bruges. Vælg et JPEG-, PNG- eller WebP-billede på højst 8 MB.";
+            return;
+        }
+
+        draft.PhotoChange = photo;
+        MarkExerciseDirty();
+    }
+
+    private void RemoveExercisePhoto()
+    {
+        exerciseDraft.PhotoChange = HasSavedPhoto ? [] : null;
+        photoError = null;
+        MarkExerciseDirty();
     }
 
     private void SetExerciseDuration(int value)
@@ -443,6 +533,8 @@
         editingIndex = null;
         exerciseDraft = NewExercise();
         exerciseError = null;
+        photoError = null;
+        photoProcessing = false;
         exerciseModalDirty = false;
         exerciseDiscardConfirmationOpen = false;
         pendingExerciseNavigationUrl = null;
@@ -617,7 +709,7 @@
     {
         Id = source.Id, Name = source.Name, Weight = source.Weight, Sets = source.Sets,
         Repetitions = source.Repetitions, Note = source.Note,
-        CatalogExerciseId = source.CatalogExerciseId, DurationSeconds = source.DurationSeconds
+        CatalogExerciseId = source.CatalogExerciseId, DurationSeconds = source.DurationSeconds, PhotoChange = source.PhotoChange
     };
     private static string? Validate(ExerciseRequest exercise)
     {
