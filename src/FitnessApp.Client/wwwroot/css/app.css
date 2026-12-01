@@ -1058,6 +1058,10 @@ a:focus-visible {
 .strength-exercise-dialog { display: grid; gap: 0.8rem; }
 .strength-exercise-dialog > button { justify-self: start; }
 .strength-catalog { display: grid; gap: 0.45rem; }
+.strength-catalog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }
+.strength-catalog-actions .strength-quiet-button { min-height: 2.75rem; padding-inline: 0.35rem; text-align: start; }
+.strength-catalog-toggle { display: inline-flex; align-items: center; gap: 0.45rem; }
+.strength-catalog-toggle[aria-expanded="false"] span { transform: rotate(-90deg); }
 .strength-catalog .strength-catalog-status { margin: 0.3rem 0; }
 .strength-catalog-credits { justify-self: start; padding: 0.3rem 0; font-size: 0.8rem; }
 .strength-catalog-results { display: grid; gap: 0.45rem; padding: 0; margin: 0; list-style: none; }

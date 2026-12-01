@@ -4,7 +4,7 @@
 
 <section class="strength-catalog" aria-label="Øvelseskatalog">
     <label class="strength-input-label" for="strength-catalog-search">Søg efter en øvelse</label>
-    <input class="strength-input" id="strength-catalog-search" type="search" maxlength="100"
+    <input class="strength-input" id="strength-catalog-search" type="search" maxlength="100" placeholder="Fx squat eller knæbøjning" @ref="searchInput"
            @bind="search" @bind:event="oninput" @bind:after="ResetResultLimit" />
     <label class="strength-input-label" for="strength-catalog-category">Kategori</label>
     <select class="strength-input" id="strength-catalog-category" @bind="category" @bind:after="ResetResultLimit">
@@ -15,59 +15,70 @@
         }
     </select>
 
-    @if (loading)
-    {
-        <p role="status">Indlæser øvelser…</p>
-    }
-    else if (error is not null)
-    {
-        <p role="alert">@error</p>
-        <button class="strength-secondary-button" type="button" @onclick="LoadAsync">Prøv igen</button>
-    }
-    else
-    {
-        var matches = MatchingExercises();
-        var shown = Math.Min(matches.Length, resultLimit);
-        <p class="strength-catalog-status" role="status">
-            @(matches.Length switch
-            {
-                0 => "Ingen øvelser matcher din søgning.",
-                1 => "1 øvelse fundet",
-                _ when shown < matches.Length => $"Viser {shown} af {matches.Length} øvelser",
-                _ => $"{matches.Length} øvelser fundet"
-            })
-        </p>
-        @if (matches.Length > 0)
+    <div class="strength-catalog-actions">
+        <button class="strength-secondary-button strength-catalog-toggle" type="button" aria-expanded="@resultsOpen.ToString().ToLowerInvariant()"
+                aria-controls="strength-catalog-options" @onclick="ToggleResults">
+            Find øvelse <span aria-hidden="true">▾</span>
+        </button>
+        @ChildContent
+    </div>
+
+    <div id="strength-catalog-options" hidden="@(!resultsOpen)">
+        @if (loading)
         {
-            <ul class="strength-catalog-results">
-                @for (var index = 0; index < shown; index++)
-                {
-                    var exercise = matches[index];
-                    var resultIndex = index;
-                    <li class="strength-catalog-entry" @key="exercise.Id">
-                        <img class="strength-catalog-image" src="@($"/images/exercises/{exercise.Id}.webp")"
-                             alt="@exercise.ImageAlt" loading="lazy" width="72" height="72" />
-                        <div>
-                            <strong>@exercise.Name</strong>
-                            <p>@Categories.GetValueOrDefault(exercise.Category) · @(exercise.IsTimed ? "Tid" : "Gentagelser · kg")</p>
-                        </div>
-                        <button class="strength-secondary-button" type="button" aria-label="Vælg @exercise.Name"
-                                @ref="resultButtons[resultIndex]" @onclick="() => Selected.InvokeAsync(exercise)">Vælg</button>
-                    </li>
-                }
-            </ul>
-            @if (shown < matches.Length)
-            {
-                <button class="strength-secondary-button" type="button" @onclick="ShowMore">Vis flere øvelser</button>
-            }
-            <a class="strength-catalog-credits" href="/images/exercises/attribution.html" target="_blank"
-               rel="noopener noreferrer">Kilder og billedkreditering (åbner i ny fane)</a>
+            <p role="status">Indlæser øvelser…</p>
         }
-    }
+        else if (error is not null)
+        {
+            <p role="alert">@error</p>
+            <button class="strength-secondary-button" type="button" @onclick="LoadAsync">Prøv igen</button>
+        }
+        else
+        {
+            var matches = MatchingExercises();
+            var shown = Math.Min(matches.Length, resultLimit);
+            <p class="strength-catalog-status" role="status">
+                @(matches.Length switch
+                {
+                    0 => "Ingen øvelser matcher din søgning.",
+                    1 => "1 øvelse fundet",
+                    _ when shown < matches.Length => $"Viser {shown} af {matches.Length} øvelser",
+                    _ => $"{matches.Length} øvelser fundet"
+                })
+            </p>
+            @if (matches.Length > 0)
+            {
+                <ul class="strength-catalog-results">
+                    @for (var index = 0; index < shown; index++)
+                    {
+                        var exercise = matches[index];
+                        var resultIndex = index;
+                        <li class="strength-catalog-entry" @key="exercise.Id">
+                            <img class="strength-catalog-image" src="@($"/images/exercises/{exercise.Id}.webp")"
+                                 alt="@exercise.ImageAlt" loading="lazy" width="72" height="72" />
+                            <div>
+                                <strong>@exercise.Name</strong>
+                                <p>@Categories.GetValueOrDefault(exercise.Category) · @(exercise.IsTimed ? "Tid" : "Gentagelser · kg")</p>
+                            </div>
+                            <button class="strength-secondary-button" type="button" aria-label="Vælg @exercise.Name"
+                                    @ref="resultButtons[resultIndex]" @onclick="() => Selected.InvokeAsync(exercise)">Vælg</button>
+                        </li>
+                    }
+                </ul>
+                @if (shown < matches.Length)
+                {
+                    <button class="strength-secondary-button" type="button" @onclick="ShowMore">Vis flere øvelser</button>
+                }
+                <a class="strength-catalog-credits" href="/images/exercises/attribution.html" target="_blank"
+                   rel="noopener noreferrer">Kilder og billedkreditering (åbner i ny fane)</a>
+            }
+        }
+    </div>
 </section>
 
 @code {
     [Parameter, EditorRequired] public EventCallback<CatalogExerciseResponse> Selected { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
 
     private static readonly Dictionary<string, string> Categories = new(StringComparer.Ordinal)
     {
@@ -87,10 +98,14 @@
     private int? focusResultIndex;
     private string search = "";
     private string category = "";
+    private ElementReference searchInput;
+    private bool resultsOpen = true;
     private bool loading;
     private string? error;
 
     protected override Task OnInitializedAsync() => LoadAsync();
+
+    public ValueTask FocusSearchAsync() => searchInput.FocusAsync();
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -133,7 +148,10 @@
     {
         resultLimit = PageSize;
         focusResultIndex = null;
+        resultsOpen = true;
     }
+
+    private void ToggleResults() => resultsOpen = !resultsOpen;
 
     private static bool MatchesSearch(string value, string query, string keyboardQuery)
     {

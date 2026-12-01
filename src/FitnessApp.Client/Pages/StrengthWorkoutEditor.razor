@@ -43,7 +43,7 @@
                         <p class="strength-overline">Øvelser</p>
                         <h2 id="added-exercises-title">Tilføjede øvelser</h2>
                     </div>
-                    <button class="strength-small-button" type="button" @onclick="OpenNewExercise" disabled="@(workoutDraft.Exercises!.Count >= 50)">＋ Tilføj øvelse</button>
+                    <button class="strength-small-button" type="button" @onclick="OpenNewExercise" disabled="@(workoutDraft.Exercises!.Count >= 50)"><span aria-hidden="true">＋</span> Vælg øvelse</button>
                 </div>
 
                 @if (workoutDraft.Exercises!.Count == 0)
@@ -106,23 +106,24 @@
         </form>
     }
 
-    <ModalDialog IsOpen="@exerciseModalOpen" Title="@ExerciseModalTitle" InitialFocusSelector="#exercise-name"
+    <ModalDialog IsOpen="@exerciseModalOpen" Title="@ExerciseModalTitle" InitialFocusSelector="@(CatalogOpen ? "#strength-catalog-search" : "#exercise-name")"
                  DismissOnBackdrop="@(!exerciseDiscardConfirmationOpen)" DismissOnEscape="@(!exerciseDiscardConfirmationOpen)"
                  ShowCloseButton="@(!exerciseDiscardConfirmationOpen)" OnDismiss="RequestCloseExerciseModal">
         <div class="strength-exercise-dialog">
-            <button class="strength-secondary-button" type="button" @onclick="() => catalogOpen = !catalogOpen"
-                    aria-expanded="@catalogOpen.ToString().ToLowerInvariant()">
-                @(catalogOpen ? "Tilbage til øvelsen" : "Vælg fra katalog")
-            </button>
-            @if (catalogOpen)
+            @if (CatalogOpen)
             {
-                <StrengthExerciseCatalog Selected="ChooseCatalogExercise" />
+                <StrengthExerciseCatalog @ref="catalog" Selected="ChooseCatalogExercise">
+                    <button class="strength-quiet-button" type="button" @onclick="ShowExerciseForm">
+                        @(exerciseView == ExerciseDialogView.NewCatalog ? "Øvelsen findes ikke? Opret selv" : "Tilbage til øvelsen")
+                    </button>
+                </StrengthExerciseCatalog>
             }
             else
             {
+                <button class="strength-secondary-button" type="button" @onclick="ShowDraftCatalog">Vælg fra katalog</button>
                 <form class="strength-modal-form" @onsubmit="SaveExercise" @onsubmit:preventDefault>
                     <label class="strength-input-label" for="exercise-name">Navn på øvelse</label>
-                    <input class="strength-input" id="exercise-name" maxlength="100" readonly="@(exerciseDraft.CatalogExerciseId is not null)"
+                    <input class="strength-input" id="exercise-name" maxlength="100" @ref="exerciseNameInput" readonly="@(exerciseDraft.CatalogExerciseId is not null)"
                            @bind="exerciseDraft.Name" @bind:event="oninput" @bind:after="MarkExerciseDirty" placeholder="For eksempel Squat" />
                     <div class="strength-exercise-number-grid">
                         @if (exerciseDraft.DurationSeconds is { } duration)
@@ -219,7 +220,8 @@
     private int? editingIndex;
     private int? deleteExerciseIndex;
     private bool exerciseModalOpen;
-    private bool catalogOpen;
+    private ExerciseDialogView exerciseView;
+    private bool focusExerciseView;
     private bool exerciseModalDirty;
     private bool exerciseDiscardConfirmationOpen;
     private bool loading;
@@ -238,12 +240,17 @@
     private string? saveError;
     private string? reorderStatus;
     private ElementReference editor;
+    private ElementReference exerciseNameInput;
     private ElementReference photoInput;
+    private StrengthExerciseCatalog? catalog;
     private DotNetObjectReference<StrengthWorkoutEditor>? editorReference;
     private IJSObjectReference? reorderBinding;
     private bool disposed;
 
-    private string ExerciseModalTitle => editingIndex is null ? "Tilføj øvelse" : "Rediger øvelse";
+    private enum ExerciseDialogView { Form, NewCatalog, DraftCatalog }
+
+    private bool CatalogOpen => exerciseView != ExerciseDialogView.Form;
+    private string ExerciseModalTitle => CatalogOpen ? "Vælg øvelse" : editingIndex is null ? "Tilføj øvelse" : "Rediger øvelse";
     private bool HasExerciseToDelete => deleteExerciseIndex is not null;
     private bool HasSavedPhoto => exerciseDraft.Id is { } id && program?.Workouts
         .SelectMany(workout => workout.Exercises).Any(exercise => exercise.Id == id && exercise.HasPhoto) == true;
@@ -254,6 +261,19 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (focusExerciseView)
+        {
+            focusExerciseView = false;
+            if (CatalogOpen && catalog is not null)
+            {
+                await catalog.FocusSearchAsync();
+            }
+            else if (!CatalogOpen)
+            {
+                await exerciseNameInput.FocusAsync();
+            }
+        }
+
         if (!firstRender)
         {
             return;
@@ -340,7 +360,7 @@
         }
 
         editingIndex = null;
-        catalogOpen = false;
+        exerciseView = ExerciseDialogView.NewCatalog;
         exerciseDraft = NewExercise();
         exerciseError = null;
         exerciseModalDirty = false;
@@ -356,7 +376,7 @@
         }
 
         editingIndex = index;
-        catalogOpen = false;
+        exerciseView = ExerciseDialogView.Form;
         exerciseDraft = Copy(workoutDraft.Exercises![index]);
         exerciseError = null;
         exerciseModalDirty = false;
@@ -420,7 +440,19 @@
             }
             MarkExerciseDirty();
         }
-        catalogOpen = false;
+        ShowExerciseForm();
+    }
+
+    private void ShowDraftCatalog()
+    {
+        exerciseView = ExerciseDialogView.DraftCatalog;
+        focusExerciseView = true;
+    }
+
+    private void ShowExerciseForm()
+    {
+        exerciseView = ExerciseDialogView.Form;
+        focusExerciseView = true;
     }
 
     private async Task PrepareExercisePhotoAsync()
@@ -434,7 +466,7 @@
         try
         {
             await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/strength-exercise-photo.js");
-            if (ReferenceEquals(draft, exerciseDraft) && !disposed && !catalogOpen &&
+            if (ReferenceEquals(draft, exerciseDraft) && !disposed && !CatalogOpen &&
                 draft.CatalogExerciseId is null && input.Id == photoInput.Id)
             {
                 photo = await module.InvokeAsync<byte[]?>("preparePhoto", input);
@@ -451,7 +483,7 @@
         }
 
         photoProcessing = false;
-        if (catalogOpen || draft.CatalogExerciseId is not null || input.Id != photoInput.Id)
+        if (CatalogOpen || draft.CatalogExerciseId is not null || input.Id != photoInput.Id)
         {
             return;
         }
@@ -529,7 +561,8 @@
     private void CloseExerciseModal()
     {
         exerciseModalOpen = false;
-        catalogOpen = false;
+        exerciseView = ExerciseDialogView.Form;
+        focusExerciseView = false;
         editingIndex = null;
         exerciseDraft = NewExercise();
         exerciseError = null;
