@@ -541,7 +541,7 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
             input.Exercises.Any(exercise => exercise is null || exercise.ProgramExerciseId is null ||
                 !plannedByExerciseId.TryGetValue(exercise.ProgramExerciseId.Value, out var source) ||
                 !StrengthRules.IsValidMeasurement(source.Name, exercise.Weight, exercise.Sets, exercise.Repetitions,
-                    null, source.DurationSeconds is not null, exercise.DurationSeconds)) ||
+                    exercise.Note, source.DurationSeconds is not null, exercise.DurationSeconds)) ||
             input.Exercises.Select(exercise => exercise.ProgramExerciseId!.Value).Distinct().Count() != input.Exercises.Count)
         {
             return ProgramStatus.Invalid;
@@ -568,6 +568,7 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
                 CatalogExerciseId = plannedByExerciseId[exercise.ProgramExerciseId!.Value].CatalogExerciseId,
                 DurationSeconds = exercise.DurationSeconds,
                 IsCompleted = exercise.IsCompleted,
+                Note = NormalizeNote(exercise.Note),
                 Position = position
             }).ToList()
         };
@@ -604,7 +605,8 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
                         exercise.Repetitions, exercise.IsCompleted)
                     {
                         CatalogExerciseId = exercise.CatalogExerciseId,
-                        DurationSeconds = exercise.DurationSeconds
+                        DurationSeconds = exercise.DurationSeconds,
+                        Note = exercise.Note
                     })
                     .ToArray());
     }
@@ -661,7 +663,7 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
                     Weight = exercise.Weight,
                     Sets = exercise.Sets,
                     Repetitions = exercise.Repetitions,
-                    Note = string.IsNullOrWhiteSpace(exercise.Note) ? null : exercise.Note.Trim(),
+                    Note = NormalizeNote(exercise.Note),
                     CatalogExerciseId = exercise.CatalogExerciseId,
                     DurationSeconds = exercise.DurationSeconds,
                     HasPhoto = exercise.PhotoChange is { } photo ? photo.Length > 0 : retained?.HasPhoto == true,
@@ -758,6 +760,8 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
         }
     }
 
+    private static string? NormalizeNote(string? note) => string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+
     private static bool MatchesCompletion(CompletedWorkout completed, Guid programId, Guid workoutId, CompletionInput input) =>
         completed.ProgramId == programId && completed.WorkoutId == workoutId &&
         completed.ScheduledOccurrenceDate == input.ScheduledOccurrenceDate && input.Exercises is { } exercises &&
@@ -767,6 +771,7 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
             pair.First.Sets == pair.Second.Sets &&
             pair.First.Repetitions == pair.Second.Repetitions &&
             pair.First.DurationSeconds == pair.Second.DurationSeconds &&
+            pair.First.Note == NormalizeNote(pair.Second.Note) &&
             pair.First.IsCompleted == pair.Second.IsCompleted) &&
         completed.Exercises.Count == exercises.Count;
 

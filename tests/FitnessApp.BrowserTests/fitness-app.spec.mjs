@@ -192,10 +192,16 @@ test('strength navigation and browser history', async ({ page, evidence }, testI
 
 test('edit and finish a strength workout', async ({ page, evidence }, testInfo) => {
   const programName = `Playwright styrke ${testInfo.project.name}`;
+  const workoutName = `Styrkepas ${testInfo.project.name}`;
   const exerciseList = page.locator('.strength-exercise-rows');
   const names = ['Squat', 'Roning', 'Step-up', 'Bænkpres', 'Dødløft'];
   const note = '1 minut pause mellem sæt';
+  const editedNote = '2 minutters pause mellem sæt';
+  const addedNote = 'Roligt tempo i sidste sæt <test>';
+  const clearedNote = 'Vent på ledig bænk';
   const finish = page.getByRole('button', { name: 'Gem og afslut træning' });
+  let pageErrors = 0;
+  page.on('pageerror', () => pageErrors++);
   const expectOrder = (order) => expect(exerciseList.locator('.strength-exercise-card-title'))
     .toHaveText(order.map((name, index) => `${index + 1}. ${name}`));
 
@@ -208,7 +214,7 @@ test('edit and finish a strength workout', async ({ page, evidence }, testInfo) 
     await page.getByRole('button', { name: 'Opret program', exact: true }).click();
     await expect(page.getByRole('heading', { name: programName })).toBeVisible();
     await page.getByRole('link', { name: /Tilføj træning/ }).click();
-    await page.getByLabel('Navn på træning').fill('Styrkepas');
+    await page.getByLabel('Navn på træning').fill(workoutName);
     for (const name of names) {
       await page.getByRole('button', { name: 'Vælg øvelse', exact: true }).click();
       const picker = page.getByRole('dialog', { name: 'Vælg øvelse' });
@@ -229,6 +235,9 @@ test('edit and finish a strength workout', async ({ page, evidence }, testInfo) 
         await expect(dialog.getByRole('spinbutton', { name: 'Gentagelser' })).toHaveValue('9');
         await dialog.getByLabel('Note (valgfri)').fill(note);
         await evidence.screenshot('strength-exercise-controls');
+      }
+      if (name === 'Bænkpres') {
+        await dialog.getByLabel('Note (valgfri)').fill(clearedNote);
       }
       await dialog.getByRole('button', { name: 'Gem øvelse' }).click();
       await expect(dialog).toBeHidden();
@@ -288,19 +297,86 @@ test('edit and finish a strength workout', async ({ page, evidence }, testInfo) 
     await page.getByRole('button', { name: 'Tilbage til program' }).click();
   });
 
-  await evidence.step('Read the exercise note, use the sticky footer and retry after a save failure', async () => {
+  await evidence.step('Edit, add and clear comments in the active workout', async () => {
     await page.getByRole('link', { name: 'Start træning', exact: true }).click();
     const squat = page.locator('.strength-active-card').filter({ hasText: 'Squat' });
-    await expect(squat.getByText(note, { exact: true })).toBeVisible();
+    const edit = squat.getByRole('button', { name: note, exact: true });
+    const squatComment = page.getByRole('dialog', { name: 'Kommentar til Squat' });
+    await expect(squat.locator(':scope > :last-child')).toHaveText(note);
+    await edit.scrollIntoViewIfNeeded();
+    await evidence.screenshot('strength-active-note');
+    if (testInfo.project.use.hasTouch) {
+      await edit.tap();
+    } else {
+      await edit.press('Enter');
+    }
+    const comment = squatComment.getByLabel('Kommentar', { exact: true });
+    await expect(comment).toHaveValue(note);
+    await expect(comment).toHaveAttribute('maxlength', '250');
+    await expect(comment).toBeFocused();
+    await expect(squatComment.getByRole('button')).toHaveCount(2);
+    await comment.fill('Ændring der annulleres');
+    const closeComment = squatComment.getByRole('button', { name: 'Luk dialog', exact: true });
+    if (testInfo.project.use.hasTouch) {
+      await closeComment.tap();
+    } else {
+      await closeComment.press('Enter');
+    }
+    await expect(squatComment).toBeHidden();
+    await expect(edit).toBeVisible();
+    if (!testInfo.project.use.hasTouch) {
+      await expect(edit).toBeFocused();
+    }
+    await edit.click();
+    await expect(comment).toHaveValue(note);
+    await comment.fill(editedNote);
+    await expect(comment).toHaveValue(editedNote);
+    await expect(squatComment.getByText('Gælder kun denne træning.')).toBeVisible();
+    await evidence.screenshot('strength-active-comment-edit');
+    if (testInfo.project.use.hasTouch) {
+      const standardViewport = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: standardViewport.height });
+      await expect(squatComment).toBeInViewport({ ratio: 1 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+      await evidence.screenshot('strength-active-comment-360');
+      await page.setViewportSize(standardViewport);
+    }
+
+    await squatComment.getByRole('button', { name: 'Gem kommentar', exact: true }).click();
+    await expect(squatComment).toBeHidden();
+    await expect(squat.getByRole('button', { name: editedNote, exact: true })).toBeVisible();
+    const bench = page.locator('.strength-active-card').filter({ hasText: 'Bænkpres' });
+    const benchComment = page.getByRole('dialog', { name: 'Kommentar til Bænkpres' });
+    await bench.getByRole('button', { name: clearedNote, exact: true }).click();
+    await expect(benchComment.getByLabel('Kommentar', { exact: true })).toHaveValue(clearedNote);
+    await benchComment.getByLabel('Kommentar', { exact: true }).fill('');
+    await benchComment.getByRole('button', { name: 'Gem kommentar', exact: true }).click();
+    const emptyComment = bench.getByRole('button', { name: 'Tilføj kommentar', exact: true });
+    await expect(emptyComment).toBeVisible();
+    await emptyComment.scrollIntoViewIfNeeded();
+    await evidence.screenshot('strength-active-comment-card');
+
+    const deadlift = page.locator('.strength-active-card').filter({ hasText: 'Dødløft' });
+    const deadliftComment = page.getByRole('dialog', { name: 'Kommentar til Dødløft' });
+    await deadlift.getByRole('button', { name: 'Tilføj kommentar', exact: true }).click();
+    const newComment = deadliftComment.getByLabel('Kommentar', { exact: true });
+    await expect(newComment).toHaveValue('');
+    await newComment.fill(addedNote);
+    await deadliftComment.getByRole('button', { name: 'Gem kommentar', exact: true }).click();
+    await expect(deadlift.getByRole('button', { name: addedNote, exact: true })).toBeVisible();
+  });
+
+  await evidence.step('Use the sticky footer and keep both comments after a save failure', async () => {
     const footer = page.locator('.strength-workout-footer');
     await expect(finish).toBeInViewport({ ratio: 1 });
     const bottom = () => footer.evaluate((element) => element.getBoundingClientRect().bottom);
     expect(await bottom()).toBeCloseTo(page.viewportSize().height, 0);
-    await evidence.screenshot('strength-active-note');
+    for (const checkbox of await page.locator('.strength-active-card').getByRole('checkbox').all()) {
+      await checkbox.check();
+    }
+    await expect(page.getByRole('region', { name: 'Træningsfremskridt' })).toContainText('5 af 5 øvelser færdige');
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     const lastExercise = page.locator('.strength-active-card').filter({ hasText: 'Dødløft' });
-    await lastExercise.getByRole('checkbox').check();
-    await expect(lastExercise.getByRole('checkbox')).toBeChecked();
     expect(await bottom()).toBeCloseTo(page.viewportSize().height, 0);
     const lastBounds = await lastExercise.boundingBox();
     const footerBounds = await footer.boundingBox();
@@ -313,10 +389,34 @@ test('edit and finish a strength workout', async ({ page, evidence }, testInfo) 
     await confirm.getByRole('button', { name: 'Gem træning' }).click();
     await expect(footer.getByRole('alert')).toBeVisible();
     await expect(lastExercise.getByRole('checkbox')).toBeChecked();
+    await expect(page.getByText(editedNote, { exact: true })).toBeVisible();
+    await expect(lastExercise.getByText(addedNote, { exact: true })).toBeVisible();
     await evidence.screenshot('strength-active-save-error');
     await finish.click();
     await confirm.getByRole('button', { name: 'Gem træning' }).click();
     await expect(page.getByRole('heading', { name: programName })).toBeVisible();
+  });
+
+  await evidence.step('Read the saved comments from the calendar and confirm the program comment is unchanged', async () => {
+    await page.getByRole('link', { name: 'Start træning', exact: true }).click();
+    const squat = page.locator('.strength-active-card').filter({ hasText: 'Squat' });
+    await expect(squat.getByText(note, { exact: true })).toBeVisible();
+    await expect(page.getByText(editedNote, { exact: true })).toHaveCount(0);
+    await page.getByRole('link', { name: 'Afbryd og gå tilbage' }).click();
+    await page.getByRole('alertdialog', { name: 'Forlad uden at gemme?' })
+      .getByRole('button', { name: 'Forlad uden at gemme' }).click();
+    await expect(page.getByRole('heading', { name: programName })).toBeVisible();
+    await page.goto('/kalender');
+    await page.getByRole('button', { name: new RegExp(`Styrke ${workoutName},.*Gennemført`) }).click();
+    await page.getByRole('dialog', { name: workoutName }).getByRole('link', { name: 'Se detaljer' }).click();
+    await expect(page).toHaveURL(/\/styrke\/resultater\//);
+    const result = page.getByRole('region', { name: 'Øvelser' });
+    await expect(result.locator('article').filter({ hasText: 'Squat' }).getByText(editedNote, { exact: true })).toBeVisible();
+    await expect(result.locator('article').filter({ hasText: 'Dødløft' }).getByText(addedNote, { exact: true })).toBeVisible();
+    await expect(result.getByText(clearedNote, { exact: true })).toHaveCount(0);
+    await expect(result.getByText('Gennemført', { exact: true })).toHaveCount(names.length);
+    expect(pageErrors).toBe(0);
+    await evidence.screenshot('strength-active-comment-saved');
   });
 });
 

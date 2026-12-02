@@ -35,6 +35,7 @@ public sealed record CompletedExerciseInput(Guid? ProgramExerciseId, string? Nam
     int Repetitions, bool IsCompleted)
 {
     public int? DurationSeconds { get; init; }
+    public string? Note { get; init; }
 }
 public sealed record CompletionInput(Guid CompletionId, IReadOnlyList<CompletedExerciseInput>? Exercises,
     DateOnly? ScheduledOccurrenceDate = null);
@@ -42,6 +43,7 @@ public sealed record CompletedWorkoutExerciseData(string Name, decimal Weight, i
 {
     public string? CatalogExerciseId { get; init; }
     public int? DurationSeconds { get; init; }
+    public string? Note { get; init; }
 }
 public sealed record CompletedWorkoutData(Guid Id, DateOnly Date, string WorkoutName,
     IReadOnlyList<CompletedWorkoutExerciseData> Exercises);
