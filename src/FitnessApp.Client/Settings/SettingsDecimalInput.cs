@@ -4,10 +4,10 @@ namespace FitnessApp.Client.Settings;
 
 public static class SettingsDecimalInput
 {
-    private static readonly CultureInfo DanishCulture = CultureInfo.GetCultureInfo("da-DK");
+    private static readonly NumberFormatInfo DanishNumbers = new() { NumberDecimalSeparator = "," };
     private const NumberStyles DecimalInputStyle = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
 
-    public static string Format(decimal value) => value.ToString("G", DanishCulture);
+    public static string Format(decimal value) => value.ToString("G", DanishNumbers);
 
     public static bool TryParseOptional(string? value, out decimal? result)
     {
@@ -34,8 +34,8 @@ public static class SettingsDecimalInput
             return false;
         }
 
-        var culture = commaIndex >= 0 ? DanishCulture : CultureInfo.InvariantCulture;
-        if (!decimal.TryParse(input, DecimalInputStyle, culture, out var parsed))
+        var format = commaIndex >= 0 ? DanishNumbers : NumberFormatInfo.InvariantInfo;
+        if (!decimal.TryParse(input, DecimalInputStyle, format, out var parsed))
         {
             return false;
         }

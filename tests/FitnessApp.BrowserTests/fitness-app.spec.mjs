@@ -190,6 +190,145 @@ test('strength navigation and browser history', async ({ page, evidence }, testI
   expect(pageErrors).toBe(0);
 });
 
+test('show ingredient nutrients for grams and recipe portions', async ({ page, evidence }, testInfo) => {
+  const overview = page.getByRole('region', { name: 'Makronæringsstoffer' });
+  const carbohydrates = overview.locator('.nutrition-macro.carbohydrate');
+  const meal = page.locator('.nutrition-meal.is-open');
+  const foodDialog = page.getByRole('dialog', { name: 'Tilføj mad' });
+  const recipeName = 'Testmorgenmad ' + testInfo.project.name;
+  const month = testInfo.project.name === 'desktop' ? '01' : '02';
+  const date = '2025-' + month + '-15';
+  const portionDate = '2025-' + month + '-16';
+  const route = (day) => '/kost?dato=' + day + '&maaltid=Breakfast';
+  const gryn = () => meal.getByRole('article', { name: 'Testgryn', exact: true });
+  const fruit = () => meal.getByRole('article', { name: 'Testfrugt', exact: true });
+
+  async function expectNutrients(scope, values) {
+    const nutrients = scope.locator('dl.nutrition-ingredient-nutrients');
+    await expect(nutrients.locator('dt')).toHaveText(['kcal', 'Prot.', 'Kulh.', 'Fedt', 'Sukker']);
+    await expect(nutrients.getByTitle('Kalorier', { exact: true })).toHaveText('kcal');
+    await expect(nutrients.getByTitle('Protein', { exact: true })).toHaveText('Prot.');
+    await expect(nutrients.getByTitle('Kulhydrater', { exact: true })).toHaveText('Kulh.');
+    await expect(nutrients.locator('dd')).toHaveText(values);
+  }
+
+  async function expectSingleNutrientRow(scope) {
+    const layout = await scope.locator('dl.nutrition-ingredient-nutrients').evaluate((list) => {
+      const tops = new Set(Array.from(list.children, (item) => item.getBoundingClientRect().top));
+      const labelsAndValues = Array.from(list.querySelectorAll('dt, dd'));
+      return {
+        rows: tops.size,
+        overflow: labelsAndValues.some((item) => item.scrollWidth > item.clientWidth + 1),
+        wrapped: labelsAndValues.filter((item) => {
+          const text = document.createRange();
+          text.selectNodeContents(item.querySelector('abbr') ?? item);
+          return text.getClientRects().length > 1;
+        }).map((item) => item.textContent.trim()),
+      };
+    });
+    expect(layout).toEqual({ rows: 1, overflow: false, wrapped: [] });
+  }
+
+  async function openIngredient(name) {
+    await meal.getByRole('button', { name: /Tilføj mad$/ }).click();
+    await foodDialog.getByRole('textbox', { name: 'Søg efter madvare' }).fill(name);
+    await foodDialog.getByRole('button', { name: new RegExp(name) }).click();
+    await expect(foodDialog.getByRole('heading', { name, exact: true })).toBeVisible();
+  }
+
+  await evidence.step('Show the carbohydrate target on a day without entries', async () => {
+    await page.goto('/login');
+    await submitLogin(page, adminEmail);
+    await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+    await page.goto('/indstillinger/ernaeringsmaal');
+    await page.getByLabel('Kulhydrat', { exact: true }).fill('180');
+    await page.getByRole('button', { name: 'Gem mål' }).click();
+    await expect(page).toHaveURL('/kost');
+    await page.goto(route(date));
+    await expect(carbohydrates).toContainText('0 g af 180 g');
+    await expect(meal.getByText('Ingen mad registreret endnu.')).toBeVisible();
+    await evidence.screenshot('nutrition-carbohydrates-empty');
+  });
+
+  await evidence.step('Preview and save the exact nutrient amounts for 250 grams', async () => {
+    await openIngredient('Testgryn');
+    const amount = foodDialog.getByLabel('Mængde', { exact: true });
+    const add = foodDialog.getByRole('button', { name: 'Tilføj til morgenmad' });
+    await amount.fill('0');
+    await expect(foodDialog.getByRole('alert')).toBeVisible();
+    await expect(add).toBeDisabled();
+    await amount.fill('250');
+    await expect(foodDialog.getByText('Næringsindhold for 250 g')).toBeVisible();
+    await expectNutrients(foodDialog, ['305,7', '21,1', '55,7', '3,1', '8,2']);
+    await expectSingleNutrientRow(foodDialog);
+    await evidence.screenshot('nutrition-quantity-macros');
+    if (testInfo.project.use.hasTouch) {
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ ...viewport, width: 360 });
+      await expectSingleNutrientRow(foodDialog);
+      await evidence.screenshot('nutrition-quantity-macros-360');
+      await page.setViewportSize(viewport);
+    }
+    await add.click();
+    await expect(foodDialog).toBeHidden();
+    await expectNutrients(gryn(), ['305,7', '21,1', '55,7', '3,1', '8,2']);
+    await expect(carbohydrates).toContainText('55,7 g af 180 g');
+    await expect(carbohydrates.getByRole('progressbar')).toHaveAttribute('aria-valuenow', /^55\.70*$/);
+  });
+
+  await evidence.step('Keep unknown sugar and known zero distinct and reload edited values', async () => {
+    await openIngredient('Testfrugt');
+    await expectNutrients(foodDialog, ['52', '0', '14', '0,2', 'Ukendt']);
+    await foodDialog.getByRole('button', { name: 'Tilføj til morgenmad' }).click();
+    await expect(foodDialog).toBeHidden();
+    await expectNutrients(fruit(), ['52', '0', '14', '0,2', 'Ukendt']);
+    await gryn().getByRole('button', { name: 'Forøg Testgryn' }).click();
+    await expect(gryn().getByText('260 g', { exact: true })).toBeVisible();
+    await page.reload();
+    await expectNutrients(gryn(), ['317,9', '21,9', '57,9', '3,2', '8,5']);
+    await expectNutrients(fruit(), ['52', '0', '14', '0,2', 'Ukendt']);
+    await expect(carbohydrates).toContainText('71,9 g af 180 g');
+    await expect(overview.locator('.nutrition-macro.sugar')).toContainText('Ukendt');
+    await expectSingleNutrientRow(gryn());
+    await expectSingleNutrientRow(fruit());
+    await meal.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await evidence.screenshot('nutrition-logged-ingredient-macros');
+    if (testInfo.project.use.hasTouch) {
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ ...viewport, width: 360 });
+      await expectSingleNutrientRow(gryn());
+      await expectSingleNutrientRow(fruit());
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+      await meal.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+      await evidence.screenshot('nutrition-logged-ingredient-macros-360');
+      await page.setViewportSize(viewport);
+    }
+  });
+
+  await evidence.step('Add half a saved meal and display each ingredient at its adjusted amount', async () => {
+    await meal.getByRole('button', { name: 'Gem som måltid' }).click();
+    const saveDialog = page.getByRole('dialog', { name: 'Gem som måltid' });
+    await saveDialog.getByLabel('Navn', { exact: true }).fill(recipeName);
+    await saveDialog.getByRole('button', { name: 'Gem måltid' }).click();
+    await expect(saveDialog).toBeHidden();
+    await page.goto(route(portionDate));
+    await expect(meal.getByText('Ingen mad registreret endnu.')).toBeVisible();
+    await meal.getByRole('button', { name: /Tilføj måltid$/ }).click();
+    const portions = page.getByRole('dialog', { name: 'Tilføj måltid' });
+    await portions.getByRole('button', { name: new RegExp('^' + recipeName + ' ') }).click();
+    await portions.getByLabel('Portioner', { exact: true }).fill('0,5');
+    await portions.getByRole('button', { name: 'Tilføj til morgenmad' }).click();
+    await expect(portions).toBeHidden();
+    await expect(gryn().getByText('130 g', { exact: true })).toBeVisible();
+    await expectNutrients(gryn(), ['158,9', '11', '29', '1,6', '4,2']);
+    await expect(fruit().getByText('50 g', { exact: true })).toBeVisible();
+    await expectNutrients(fruit(), ['26', '0', '7', '0,1', 'Ukendt']);
+    await expect(carbohydrates).toContainText('36 g af 180 g');
+    await meal.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await evidence.screenshot('nutrition-portion-macros');
+  });
+});
+
 test('edit and finish a strength workout', async ({ page, evidence }, testInfo) => {
   const programName = `Playwright styrke ${testInfo.project.name}`;
   const exerciseList = page.locator('.strength-exercise-rows');
