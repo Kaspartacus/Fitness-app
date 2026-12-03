@@ -5,12 +5,12 @@
 @using FitnessApp.Contracts.Running
 @inject RunningClient Running
 
-<PageTitle>@(session is null ? "Planlagt løb" : KindName(session.Kind))</PageTitle>
+<PageTitle>@(session is null ? "Planlagt løb" : RunningPresentation.KindName(session.Kind))</PageTitle>
 
 <main class="strength-app running-app strength-with-bottom-nav" aria-labelledby="session-title">
     <header class="strength-back-header">
         <a class="strength-icon-button" href="@BackUrl" aria-label="Tilbage til planen" title="Tilbage til planen">←</a>
-        <div><h1 id="session-title">@(session is null ? "Planlagt løb" : KindName(session.Kind))</h1>@if (session is not null) { <p>@RunningPresentation.Date(session.Date)</p> }</div>
+        <div><h1 id="session-title">@(session is null ? "Planlagt løb" : RunningPresentation.KindName(session.Kind))</h1>@if (session is not null) { <p>@RunningPresentation.Date(session.Date)</p> }</div>
         <span class="strength-header-spacer"></span>
     </header>
 
@@ -28,7 +28,7 @@
             <p class="strength-overline">Planlagt</p>
             <div class="running-detail-metrics">
                 <div class="running-detail-metric"><span>Distance</span><strong>@RunningPresentation.Distance(session.PlannedDistanceKm)</strong></div>
-                <div class="running-detail-metric"><span>Måltempo</span><strong>@RunningPresentation.PaceRange(session.PaceMinSecondsPerKm, session.PaceMaxSecondsPerKm)</strong></div>
+                <div class="running-detail-metric"><span>@PaceLabel(session)</span><strong>@RunningPresentation.PaceRange(session.PaceMinSecondsPerKm, session.PaceMaxSecondsPerKm)</strong></div>
             </div>
         </section>
 
@@ -112,12 +112,13 @@
         isLoading = false;
     }
 
-    private static string KindName(RunningSessionKind kind) => kind switch
+
+    private static string PaceLabel(RunningSessionResponse planned) => planned.Kind switch
     {
-        RunningSessionKind.Easy => "Rolig tur",
-        RunningSessionKind.Tempo => "Tempotur",
-        RunningSessionKind.Intervals => "Intervaller",
-        _ => "Lang tur"
+        RunningSessionKind.Intervals => "Tempo i intervallerne",
+        RunningSessionKind.Tempo => "Tempo i tempodelen",
+        RunningSessionKind.Goal when planned.PaceMinSecondsPerKm == planned.PaceMaxSecondsPerKm => "Ønsket måltempo",
+        _ => "Måltempo"
     };
 
     private static IReadOnlyList<string> StructureSteps(string? structure) => string.IsNullOrWhiteSpace(structure)

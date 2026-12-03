@@ -57,6 +57,21 @@ async function submitLogin(page, email) {
   await page.getByRole('button', { name: 'Log ind', exact: true }).click();
 }
 
+async function saveRunningPlan(page, planHeading) {
+  const saved = page.waitForResponse(response => response.ok() &&
+    ['POST', 'PUT'].includes(response.request().method()) &&
+    /^\/api\/running\/plans(?:\/[0-9a-f-]{36})?$/.test(new URL(response.url()).pathname));
+  await page.getByRole('button', { name: 'Opret løbeplan', exact: true }).click();
+  const replace = page.getByRole('alertdialog', { name: 'Erstat aktiv løbeplan?' });
+  await expect(replace.or(planHeading)).toBeVisible();
+  if (await replace.isVisible()) {
+    await replace.getByRole('button', { name: 'Erstat plan', exact: true }).click();
+  }
+  await expect(page).toHaveURL('/loeb/plan');
+  await expect(planHeading).toBeVisible();
+  return (await saved).json();
+}
+
 async function expectStrength(page) {
   await expect(page).toHaveURL('/styrke');
   await expect(page.getByRole('heading', { name: 'Styrketræning', exact: true })).toBeVisible();
@@ -88,6 +103,341 @@ test('registration shows that administrator approval is pending', async ({ page,
     await submitLogin(page, email);
     await expect(page.getByRole('alert')).toHaveText('E-mail eller adgangskode er forkert, eller kontoen har ikke adgang.');
     await expect(page).toHaveURL('/login');
+  });
+});
+
+test('assess a running goal before saving a realistic date and finish time', async ({ page, evidence }, testInfo) => {
+  const next = page.getByRole('button', { name: 'Fortsæt', exact: true });
+  let pageErrors = 0;
+  page.on('pageerror', () => pageErrors++);
+
+  await evidence.step('Enter recent mileage, a known result, and a separate finish time', async () => {
+    await page.goto('/login');
+    await submitLogin(page, adminEmail);
+    await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+    await page.goto('/loeb/ny');
+    await page.getByRole('button', { name: /Let øvet/ }).click();
+    await next.click();
+    await expect(page.getByRole('heading', { name: /de sidste fire uger/i })).toBeVisible();
+    await page.getByLabel('Typisk distance pr. uge (km)').fill('20,5');
+    await page.getByLabel('Længste tur (km)').fill('9');
+    await page.getByText('Tilføj et nyligt resultat eller temposkøn', { exact: true }).click();
+    await page.getByLabel('Resultatets distance (km)').fill('5');
+    await page.getByRole('group', { name: 'Resultatets tid' }).getByLabel('Minutter', { exact: true }).fill('24');
+    await next.click();
+    await page.getByRole('button', { name: '10 km', exact: true }).click();
+    await page.getByRole('group', { name: 'Ønsket sluttid (valgfrit)' }).getByLabel('Minutter', { exact: true }).fill('50');
+    await next.click();
+    await page.getByRole('button', { name: '3', exact: true }).click();
+    await next.click();
+    for (const day of ['Mandag', 'Onsdag', 'Lørdag']) {
+      await page.getByRole('button', { name: day, exact: true }).click();
+    }
+    await next.click();
+  });
+
+  await evidence.step('Block a short date and give an actionable earliest date', async () => {
+    await expect(page.getByText(/Tidligste vurderede måldato er/)).toBeVisible();
+    await expect(next).toBeDisabled();
+    await page.getByRole('button', { name: 'Måldato', exact: true }).click();
+    const calendar = page.getByRole('dialog', { name: 'Vælg måldato' });
+    await calendar.locator('.running-date-picker-days button:enabled').first().click();
+    await expect(calendar).toBeHidden();
+    await expect(page.getByRole('alert')).toContainText('Dit mål kræver mere træningstid.');
+    await expect(next).toBeDisabled();
+    await evidence.screenshot('running-goal-too-soon');
+    if (testInfo.project.use.hasTouch) {
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: viewport.height });
+      await expect(page.getByRole('alert')).toBeInViewport();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+      await evidence.screenshot('running-goal-too-soon-360');
+      await page.setViewportSize(viewport);
+    }
+  });
+
+  await evidence.step('Accept a realistic date and persist both the date and finish time', async () => {
+    await page.getByRole('button', { name: 'Brug tidligste dato' }).click();
+    await expect(page.getByText(/Måldatoen passer til det angivne løbegrundlag/)).toBeVisible();
+    await expect(next).toBeEnabled();
+    await next.click();
+    await expect(page.locator('.running-review').getByText('Måldato', { exact: true })).toBeVisible();
+    await expect(page.locator('.running-review').getByText(/^(Mandag|Tirsdag|Onsdag|Torsdag|Fredag|Lørdag|Søndag) \d{1,2}\. [a-z]+ \d{4}$/)).toBeVisible();
+    await expect(page.locator('.running-review').getByText('20,5 km', { exact: true })).toBeVisible();
+    await expect(page.locator('.running-review').getByText('Ønsket sluttid', { exact: true })).toBeVisible();
+    await expect(page.locator('.running-review').getByText('50:00', { exact: true })).toBeVisible();
+
+    const create = page.getByRole('button', { name: 'Opret løbeplan', exact: true });
+    if (testInfo.project.use.hasTouch) {
+      const createBounds = await create.boundingBox();
+      const navBounds = await page.getByRole('navigation', { name: 'Hovednavigation' }).boundingBox();
+      expect(createBounds.y + createBounds.height).toBeLessThan(navBounds.y);
+    }
+    await evidence.screenshot('running-goal-ready');
+    await create.click();
+    const replace = page.getByRole('alertdialog', { name: 'Erstat aktiv løbeplan?' });
+    const plan = page.getByRole('heading', { name: 'Din løbeplan', level: 1 });
+    await expect(replace.or(plan)).toBeVisible();
+    if (await replace.isVisible()) {
+      await replace.getByRole('button', { name: 'Erstat plan', exact: true }).click();
+    }
+    await expect(page).toHaveURL('/loeb/plan');
+    await expect(plan).toBeVisible();
+    await expect(page.getByLabel('Planoversigt').getByText('Ønsket sluttid 50:00', { exact: true })).toBeVisible();
+    expect(pageErrors).toBe(0);
+    await evidence.screenshot('running-goal-persisted');
+  });
+});
+
+test('save preferred running days and inspect the lighter 50 km goal week', async ({ page, evidence }, testInfo) => {
+  const next = page.getByRole('button', { name: 'Fortsæt', exact: true });
+  const heading = page.getByRole('heading', { name: 'Din løbeplan', level: 1 });
+
+  await evidence.step('Use the recent training base and choose preferred workout days', async () => {
+    await page.goto('/login');
+    await submitLogin(page, adminEmail);
+    await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+    await page.goto('/loeb/ny');
+    await page.getByRole('button', { name: /Erfaren/ }).click();
+    await next.click();
+    await page.getByLabel('Typisk distance pr. uge (km)').fill('125');
+    await page.getByLabel('Længste tur (km)').fill('36');
+    await page.getByText('Tilføj et nyligt resultat eller temposkøn', { exact: true }).click();
+    await page.getByLabel('Resultatets distance (km)').fill('10');
+    await page.getByRole('group', { name: 'Resultatets tid' }).getByLabel('Minutter', { exact: true }).fill('48');
+    await next.click();
+    await page.getByLabel(/Anden distance/).fill('50');
+    await next.click();
+    await page.getByRole('button', { name: '4', exact: true }).click();
+    await next.click();
+    for (const day of ['Mandag', 'Onsdag', 'Fredag', 'Søndag']) {
+      await page.getByRole('button', { name: day, exact: true }).click();
+    }
+
+    await page.getByText('Vælg dage til bestemte ture (valgfrit)', { exact: true }).click();
+    const shortRun = page.getByRole('combobox', { name: 'Kort, rolig tur' });
+    const longRun = page.getByRole('combobox', { name: 'Lang tur' });
+    const quality = page.getByRole('combobox', { name: 'Tempo eller intervaller' });
+    await shortRun.selectOption('Monday');
+    await longRun.selectOption('Sunday');
+    await quality.selectOption('Wednesday');
+    await expect(shortRun).toHaveValue('Monday');
+    await expect(longRun).toHaveValue('Sunday');
+    await expect(quality).toHaveValue('Wednesday');
+    await expect(quality.locator('option[value="Monday"]')).toBeDisabled();
+    if (testInfo.project.use.hasTouch) {
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: viewport.height });
+      await quality.scrollIntoViewIfNeeded();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+      await evidence.screenshot('run03-weekday-preferences-360');
+      await page.setViewportSize(viewport);
+    }
+    await evidence.screenshot('run03-weekday-preferences');
+    await next.click();
+  });
+
+  await evidence.step('Save the plan and inspect its 40 km peak run and the lighter goal week', async () => {
+    await page.getByRole('button', { name: 'Måldato', exact: true }).click();
+    const datePicker = page.getByRole('dialog', { name: 'Vælg måldato' });
+    for (let month = 0; month < 4; month++) {
+      await datePicker.getByRole('button', { name: 'Næste måned' }).click();
+    }
+    await datePicker.locator('.running-date-picker-day:not(.is-outside-month):enabled')
+      .and(datePicker.getByRole('button', { name: /^Onsdag / })).first().click();
+    await expect(next).toBeEnabled();
+    await next.click();
+    const review = page.locator('.running-review');
+    await expect(review.locator('.running-review-row').filter({ hasText: 'Lang tur' })).toContainText('Søndag');
+    await expect(review.locator('.running-review-row').filter({ hasText: 'Tempo eller intervaller' })).toContainText('Onsdag');
+    const { sessions, targetDate } = await saveRunningPlan(page, heading);
+    const peak = sessions.find(session => session.plannedDistanceKm === 40);
+    expect(peak).toBeDefined();
+    expect(peak.plannedDistanceKm * peak.paceMaxSecondsPerKm).toBeLessThanOrEqual(4 * 60 * 60);
+    const daysToGoal = (Date.parse(targetDate) - Date.parse(peak.date)) / 86_400_000;
+    expect(daysToGoal).toBeGreaterThan(14);
+    expect(daysToGoal).toBeLessThanOrEqual(28);
+    await page.goto(`/loeb/plan/${peak.id}`);
+    await expect(page.getByRole('heading', { name: 'Lang tur', exact: true })).toBeVisible();
+    await expect(page.getByText('40 km', { exact: true })).toBeVisible();
+    await evidence.screenshot('run03-extended-long-run');
+    await page.getByRole('link', { name: 'Tilbage til planen' }).click();
+    await page.getByRole('button', { name: 'Se målugen' }).click();
+    const goal = page.getByRole('link', { name: /Måldag.*50 km/ });
+    await expect(goal).toHaveCount(1);
+    await expect(goal).toBeVisible();
+    await expect(page.getByText(/Træning i ugen .*km/)).toBeVisible();
+    await expect(page.getByRole('link', { name: /Lang tur/ })).toHaveCount(0);
+    await goal.scrollIntoViewIfNeeded();
+    await evidence.screenshot('run03-goal-week');
+
+    const easy = page.getByRole('link', { name: /Rolig tur.*km/ }).first();
+    if (await easy.count() === 0) {
+      await page.getByRole('button', { name: 'Forrige uge' }).click();
+    }
+
+    await easy.click();
+    await expect(page.getByText('Nedtrapning', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Løb kort og roligt i samtaletempo/)).toBeVisible();
+    await evidence.screenshot('run03-taper-detail');
+  });
+});
+
+test('train beyond race distance and inspect specific intervals in an established 10 km plan', async ({ page, evidence }) => {
+  const next = page.getByRole('button', { name: 'Fortsæt', exact: true });
+  const planHeading = page.getByRole('heading', { name: 'Din løbeplan', level: 1 });
+
+  await evidence.step('Create an established 10 km plan with four weekly running days', async () => {
+    await page.goto('/login');
+    await submitLogin(page, adminEmail);
+    await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+    await page.goto('/loeb/ny');
+    await page.getByRole('button', { name: /Erfaren/ }).click();
+    await next.click();
+    await page.getByLabel('Typisk distance pr. uge (km)').fill('52');
+    await page.getByLabel('Længste tur (km)').fill('12');
+    await page.getByText('Tilføj et nyligt resultat eller temposkøn', { exact: true }).click();
+    await page.getByLabel('Resultatets distance (km)').fill('10');
+    await page.getByRole('group', { name: 'Resultatets tid' }).getByLabel('Minutter', { exact: true }).fill('48');
+    await next.click();
+    await page.getByRole('button', { name: '10 km', exact: true }).click();
+    await next.click();
+    await page.getByRole('button', { name: '4', exact: true }).click();
+    await next.click();
+    for (const day of ['Mandag', 'Onsdag', 'Fredag', 'Søndag']) {
+      await page.getByRole('button', { name: day, exact: true }).click();
+    }
+    await next.click();
+
+    await page.getByRole('button', { name: 'Måldato', exact: true }).click();
+    const calendar = page.getByRole('dialog', { name: 'Vælg måldato' });
+    await calendar.getByRole('button', { name: 'Næste måned' }).click();
+    await calendar.getByRole('button', { name: 'Næste måned' }).click();
+    await calendar.getByRole('button', { name: 'Næste måned' }).click();
+    await calendar.locator('.running-date-picker-day:not(.is-outside-month):enabled').first().click();
+    await expect(next).toBeEnabled();
+    await next.click();
+  });
+
+  await evidence.step('Verify a long run beyond 10 km, two-minute repeats and the separate goal', async () => {
+    const { sessions, targetDate } = await saveRunningPlan(page, planHeading);
+    const peak = sessions.find(session => session.plannedDistanceKm === 13.8);
+    const intervals = sessions.find(session => session.structure.includes('Arbejdsintervaller'));
+    expect(peak).toBeDefined();
+    expect(intervals).toBeDefined();
+    expect((Date.parse(targetDate) - Date.parse(peak.date)) / 86_400_000).toBeGreaterThan(7);
+
+    await page.goto(`/loeb/plan/${peak.id}`);
+    await expect(page.getByRole('heading', { name: 'Lang tur', exact: true })).toBeVisible();
+    await expect(page.getByText('13,8 km', { exact: true })).toBeVisible();
+    await evidence.screenshot('run03-established-10k-long-run');
+
+    await page.goto(`/loeb/plan/${intervals.id}`);
+    await expect(page.getByRole('heading', { name: 'Intervaller', exact: true })).toBeVisible();
+    await expect(page.getByText('Tempo i intervallerne', { exact: true })).toBeVisible();
+    await expect(page.getByText(/× 2 min hurtigt, men kontrolleret/)).toBeVisible();
+    await expect(page.getByText('Nedjog', { exact: true })).toBeVisible();
+    await evidence.screenshot('run03-established-10k-intervals');
+
+    await page.getByRole('link', { name: 'Tilbage til planen' }).click();
+    await page.getByRole('button', { name: 'Se målugen' }).click();
+    await expect(page.getByRole('link', { name: /Måldag.*10 km/ })).toHaveCount(1);
+    await expect(page.getByRole('link', { name: /Intervaller|Lang tur/ })).toHaveCount(0);
+  });
+});
+
+test('delete a running plan and keep the result in history', async ({ page, evidence }, testInfo) => {
+  const dialog = page.getByRole('alertdialog', { name: 'Slet løbeplan?' });
+  const openDelete = page.getByRole('button', { name: 'Slet løbeplan', exact: true });
+  const confirmDelete = dialog.getByRole('button', { name: 'Slet løbeplan', exact: true });
+  const plannedRunning = page.getByRole('button', { name: /^Åbn muligheder for Løb.*Planlagt/i });
+  const calendarFor = date => `/kalender?maaned=${date.slice(0, 7)}&dato=${date}`;
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen', year: 'numeric',
+    month: '2-digit', day: '2-digit' }).format(new Date());
+  const dateAfter = days => new Date(Date.parse(today) + days * 86_400_000).toISOString().slice(0, 10);
+  let plannedDay;
+  let resultId;
+
+  await evidence.step('Create an isolated synthetic plan with a finished run and a planned run', async () => {
+    await page.goto('/login');
+    const login = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/auth/login');
+    await submitLogin(page, adminEmail);
+    await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+    const { accessToken } = await (await login).json();
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    const overview = await page.request.get('/api/running/overview', { headers });
+    expect(overview.ok()).toBe(true);
+    const { activePlan } = await overview.json();
+    const data = {
+      level: 2, thirtyMinuteDistanceKm: 5, recentWeeklyDistanceKm: 20, recentLongestRunKm: 9,
+      targetDistanceKm: 10, targetDate: dateAfter(90), weeklyFrequency: 3,
+      selectedDays: [0, 2, 4].map(days => new Date(dateAfter(days)).getUTCDay()),
+    };
+    const saved = activePlan
+      ? await page.request.put(`/api/running/plans/${activePlan.id}`, {
+        headers, data: { ...data, version: activePlan.version, replaceActivePlan: true },
+      })
+      : await page.request.post('/api/running/plans', { headers, data });
+    expect(saved.ok()).toBe(true);
+    const { sessions } = await saved.json();
+    expect(sessions[0].date).toBe(today);
+    plannedDay = sessions[1].date;
+    const completed = await page.request.post(`/api/running/sessions/${sessions[0].id}/complete`, {
+      headers, data: { completionId: randomUUID(), date: today, distanceKm: 5.2, durationSeconds: 1800,
+        note: 'Syntetisk testtur til løbehistorikken' },
+    });
+    expect(completed.status()).toBe(201);
+    resultId = (await completed.json()).id;
+
+    await page.goto(calendarFor(plannedDay));
+    await expect(plannedRunning).toBeVisible();
+  });
+
+  await evidence.step('Cancel once, recover from a server error, and confirm deletion', async () => {
+    await page.goto('/loeb/plan');
+    await openDelete.click();
+    await expect(dialog).toContainText('Gennemførte løb bliver i historikken.');
+    await expect(dialog.getByRole('button', { name: 'Annuller', exact: true })).toBeFocused();
+    await evidence.screenshot('run04-confirm-delete');
+    if (testInfo.project.use.hasTouch) {
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: viewport.height });
+      const bounds = await confirmDelete.boundingBox();
+      expect(bounds.x).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(360);
+      await evidence.screenshot('run04-confirm-delete-360');
+      await page.setViewportSize(viewport);
+    }
+    await dialog.getByRole('button', { name: 'Annuller', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole('region', { name: 'Planoversigt' })).toBeVisible();
+
+    await page.route('**/api/running/plans/*?version=*', route => route.fulfill({ status: 503 }), { times: 1 });
+    await openDelete.click();
+    await confirmDelete.click();
+    await expect(dialog.getByRole('alert')).toContainText('Prøv igen');
+    await expect(confirmDelete).toBeEnabled();
+    await evidence.screenshot('run04-recoverable-error');
+    await confirmDelete.click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole('heading', { name: 'Ingen aktiv plan' })).toBeVisible();
+    await expect(page.getByRole('status')).toContainText('Løbeplanen er slettet.');
+    await evidence.screenshot('run04-plan-deleted');
+  });
+
+  await evidence.step('Verify the future calendar entry is gone and the completed run still has its details', async () => {
+    await page.goto(calendarFor(plannedDay));
+    await expect(page.locator('.calendar-week-grid')).toBeVisible();
+    await expect(plannedRunning).toHaveCount(0);
+    await evidence.screenshot('run04-calendar-cleared');
+
+    await page.goto('/loeb/resultater');
+    const result = page.locator(`a[href="/loeb/resultater/${resultId}"]`);
+    await expect(result).toContainText('5,2 km');
+    await result.click();
+    await expect(page.getByRole('region', { name: 'Planlagt løb' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Faktisk resultat' })).toContainText('Syntetisk testtur til løbehistorikken');
+    await evidence.screenshot('run04-result-preserved');
   });
 });
 

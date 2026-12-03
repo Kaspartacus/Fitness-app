@@ -16,7 +16,7 @@
 <main class="strength-app running-app strength-with-bottom-nav" aria-labelledby="result-editor-title">
     <header class="strength-back-header">
         <a class="strength-icon-button" href="@BackUrl" aria-label="Tilbage" title="Tilbage">←</a>
-        <div><h1 id="result-editor-title">@EditorTitle</h1>@if (session is not null) { <p>@RunningPresentation.Date(session.Date) · @KindName(session.Kind)</p> }</div>
+        <div><h1 id="result-editor-title">@EditorTitle</h1>@if (session is not null) { <p>@RunningPresentation.Date(session.Date) · @RunningPresentation.KindName(session.Kind)</p> }</div>
         <span class="strength-header-spacer"></span>
     </header>
 
@@ -483,13 +483,6 @@
         return Task.CompletedTask;
     }
 
-    private static string KindName(RunningSessionKind kind) => kind switch
-    {
-        RunningSessionKind.Easy => "Rolig tur",
-        RunningSessionKind.Tempo => "Tempotur",
-        RunningSessionKind.Intervals => "Intervaller",
-        _ => "Lang tur"
-    };
 
     private string WithCalendarState(string path) => CalendarRoute.TryParseState(RequestedMonth, RequestedDate,
         out var month, out var selectedDate)

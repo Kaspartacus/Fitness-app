@@ -390,7 +390,9 @@ public sealed class CalendarService(FitnessDbContext db, TimeProvider timeProvid
         var existing = await FindMoveAsync(userId, CalendarOccurrenceKind.Running, source.PlanId, source.SessionId,
             input.OriginalDate, cancellationToken);
         var today = Today();
-        if (source.Date != input.OriginalDate || source.Started || source.HasResult || input.TargetDate < today ||
+        if (source.Date != input.OriginalDate || source.Kind == RunningSessionKind.Goal || source.Started ||
+            source.HasResult || input.TargetDate < today ||
+            (source.UsesPeriodization && input.TargetDate == source.PlanTargetDate) ||
             input.TargetDate > source.PlanTargetDate || (existing is null && input.OriginalDate < today) ||
             (existing is not null && existing.TargetDate < today))
         {
@@ -468,6 +470,8 @@ public sealed class CalendarService(FitnessDbContext db, TimeProvider timeProvid
              session.PlanId,
              session.Date,
              plan.TargetDate,
+             session.Kind,
+             plan.UsesPeriodization,
              session.StartedAtUtc != null,
              db.RunningResults.Any(result => result.UserId == userId && result.SessionId == session.Id)))
         .SingleOrDefaultAsync(cancellationToken);
@@ -585,7 +589,7 @@ public sealed class CalendarService(FitnessDbContext db, TimeProvider timeProvid
     private sealed record CompletedStrengthMoveRow(Guid CompletedWorkoutId, DateOnly TargetDate);
 
     private sealed record RunningMoveSource(Guid SessionId, Guid PlanId, DateOnly Date, DateOnly PlanTargetDate,
-        bool Started, bool HasResult);
+        RunningSessionKind Kind, bool UsesPeriodization, bool Started, bool HasResult);
 
     private readonly record struct StrengthOccurrenceKey(Guid ProgramId, Guid WorkoutId, DateOnly OriginalDate);
 }

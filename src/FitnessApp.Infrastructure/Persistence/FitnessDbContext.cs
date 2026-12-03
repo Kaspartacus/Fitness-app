@@ -167,6 +167,9 @@ public sealed class FitnessDbContext(DbContextOptions<FitnessDbContext> options)
             entity.Property(plan => plan.Version).IsConcurrencyToken();
             entity.Property(plan => plan.ThirtyMinuteDistanceKm).HasPrecision(5, 2);
             entity.Property(plan => plan.TargetDistanceKm).HasPrecision(5, 2);
+            entity.Property(plan => plan.RecentWeeklyDistanceKm).HasPrecision(5, 2);
+            entity.Property(plan => plan.RecentLongestRunKm).HasPrecision(5, 2);
+            entity.Property(plan => plan.RecentResultDistanceKm).HasPrecision(5, 2);
             entity.HasIndex(plan => new { plan.UserId, plan.CreatedAtUtc });
             entity.HasIndex(plan => plan.UserId).IsUnique().HasFilter("\"IsActive\" = 1");
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(plan => plan.UserId)

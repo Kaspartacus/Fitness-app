@@ -14,7 +14,8 @@ public enum RunningSessionKind
     Easy,
     Tempo,
     Intervals,
-    LongRun
+    LongRun,
+    Goal
 }
 
 public sealed class RunningPlan
@@ -29,6 +30,16 @@ public sealed class RunningPlan
     public decimal ThirtyMinuteDistanceKm { get; set; }
     public decimal TargetDistanceKm { get; set; }
     public DateOnly TargetDate { get; set; }
+    public decimal? RecentWeeklyDistanceKm { get; set; }
+    public decimal? RecentLongestRunKm { get; set; }
+    public bool? TrainingBaseUncertain { get; set; }
+    public decimal? RecentResultDistanceKm { get; set; }
+    public int? RecentResultDurationSeconds { get; set; }
+    public int? GoalDurationSeconds { get; set; }
+    public bool UsesPeriodization { get; set; }
+    public DayOfWeek? PreferredEasyDay { get; set; }
+    public DayOfWeek? PreferredLongDay { get; set; }
+    public DayOfWeek? PreferredQualityDay { get; set; }
     public int WeeklyFrequency { get; set; }
     public List<RunningPlanDay> SelectedDays { get; set; } = [];
     public List<RunningSession> Sessions { get; set; } = [];
@@ -90,6 +101,7 @@ public static class RunningRules
     public const int MaxPlanLengthDays = 365;
     public const int MinPlanLengthDays = 7;
     public const int MaxCalendarRangeDays = 93;
+    public const decimal MaxRecentWeeklyDistanceKm = 300m;
 
     public static bool IsValidThirtyMinuteDistance(decimal distance) =>
         distance is >= MinThirtyMinuteDistanceKm and <= MaxThirtyMinuteDistanceKm;

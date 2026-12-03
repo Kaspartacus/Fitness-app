@@ -75,7 +75,7 @@
                     {
                         <a class="running-session-row" href="@SessionUrl(session)">
                             <span class="running-session-date">@ShortDay(session.Date)<br />@session.Date.Day</span>
-                            <span class="running-session-copy"><strong>@KindName(session.Kind)</strong><span>@RunningPresentation.ShortDate(session.Date) · @RunningPresentation.Distance(session.PlannedDistanceKm)</span>@if (session.State == RunningSessionState.Started) { <span class="running-session-status is-active">I gang</span> }</span>
+                            <span class="running-session-copy"><strong>@RunningPresentation.KindName(session.Kind)</strong><span>@RunningPresentation.ShortDate(session.Date) · @RunningPresentation.Distance(session.PlannedDistanceKm)</span>@if (session.State == RunningSessionState.Started) { <span class="running-session-status is-active">I gang</span> }</span>
                             <span class="running-session-chevron" aria-hidden="true">›</span>
                         </a>
                     }
@@ -133,11 +133,4 @@
         return durations.Length == 0 ? null : durations.Sum();
     }
 
-    private static string KindName(RunningSessionKind kind) => kind switch
-    {
-        RunningSessionKind.Easy => "Rolig tur",
-        RunningSessionKind.Tempo => "Tempotur",
-        RunningSessionKind.Intervals => "Intervaller",
-        _ => "Lang tur"
-    };
 }

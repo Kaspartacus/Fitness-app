@@ -1,6 +1,7 @@
 using FitnessApp.Domain.Users;
 using FitnessApp.Domain.Nutrition;
 using FitnessApp.Domain.Settings;
+using FitnessApp.Domain.Running;
 using FitnessApp.Infrastructure.Nutrition;
 using FitnessApp.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
@@ -38,6 +39,122 @@ public sealed class RegistrationMigrationTests
     private const string StrengthExerciseCatalogMigration = "20261127060716_AddStrengthExerciseCatalog";
     private const string ExpandStrengthExerciseCatalogMigration = "20261128110000_ExpandStrengthExerciseCatalog";
     private const string StrengthExercisePhotosMigration = "20261128232522_AddStrengthExercisePhotos";
+    private const string RunningPlanGoalProfileMigration = "20261202220609_AddRunningPlanGoalProfile";
+    private const string RunningPlanWeekPreferencesMigration = "20261203094920_AddRunningPlanWeekPreferences";
+
+    [Fact]
+    public async Task GoalProfileMigrationKeepsAnExistingPlanAndResult()
+    {
+        var databasePath = NewDatabasePath();
+        try
+        {
+            var userId = Guid.NewGuid().ToString();
+            var planId = Guid.NewGuid();
+            var version = Guid.NewGuid();
+            var sessionId = Guid.NewGuid();
+            var resultId = Guid.NewGuid();
+            var date = new DateOnly(2026, 1, 5);
+            var createdAt = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+
+            await using var db = CreateContext(databasePath);
+            await db.GetService<IMigrator>().MigrateAsync(StrengthExercisePhotosMigration);
+            db.Users.Add(new ApplicationUser { Id = userId, UserName = "synthetic-runner@example.test" });
+            await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "RunningPlans"
+                    ("Id", "UserId", "Version", "IsActive", "CreatedAtUtc", "Level", "ThirtyMinuteDistanceKm",
+                     "TargetDistanceKm", "TargetDate", "WeeklyFrequency")
+                VALUES ({planId}, {userId}, {version}, {true}, {createdAt}, {(int)RunningLevel.Recreational},
+                        {5m}, {10m}, {date.AddDays(28)}, {3})
+                """);
+            db.RunningSessions.Add(new RunningSession
+            {
+                Id = sessionId, PlanId = planId, Date = date, Position = 0, PlannedDistanceKm = 3m,
+                PaceMinSecondsPerKm = 350, PaceMaxSecondsPerKm = 400, Structure = "Syntetisk rolig tur"
+            });
+            db.RunningResults.Add(new RunningResult
+            {
+                Id = resultId, SessionId = sessionId, CompletionId = Guid.NewGuid(), Date = date, UserId = userId,
+                DistanceKm = 3.5m, DurationSeconds = 1200, Version = Guid.NewGuid(), CreatedAtUtc = createdAt,
+                UpdatedAtUtc = createdAt
+            });
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            await db.Database.MigrateAsync();
+            var oldPlan = await db.RunningPlans.Include(plan => plan.Sessions).SingleAsync();
+            Assert.Equal(planId, oldPlan.Id);
+            Assert.Equal(version, oldPlan.Version);
+            Assert.Equal(5m, oldPlan.ThirtyMinuteDistanceKm);
+            Assert.Equal(10m, oldPlan.TargetDistanceKm);
+            Assert.Equal(sessionId, Assert.Single(oldPlan.Sessions).Id);
+            Assert.Null(oldPlan.GoalDurationSeconds);
+            Assert.Null(oldPlan.RecentLongestRunKm);
+            Assert.Null(oldPlan.RecentWeeklyDistanceKm);
+            Assert.Null(oldPlan.TrainingBaseUncertain);
+            Assert.False(oldPlan.UsesPeriodization);
+            Assert.Null(oldPlan.PreferredLongDay);
+            var result = await db.RunningResults.SingleAsync();
+            Assert.Equal(resultId, result.Id);
+            Assert.Equal(sessionId, result.SessionId);
+            Assert.Equal(3.5m, result.DistanceKm);
+            Assert.Equal(1200, result.DurationSeconds);
+
+            oldPlan.GoalDurationSeconds = 3000;
+            await db.SaveChangesAsync();
+            var failure = await Assert.ThrowsAsync<SqliteException>(
+                () => db.GetService<IMigrator>().MigrateAsync(StrengthExercisePhotosMigration));
+            Assert.Contains("NoRunningPlanGoalProfiles", failure.Message);
+            Assert.Contains(RunningPlanGoalProfileMigration, await db.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(3000, await db.RunningPlans.Select(plan => plan.GoalDurationSeconds).SingleAsync());
+        }
+        finally
+        {
+            DeleteDatabase(databasePath);
+        }
+    }
+
+    [Fact]
+    public async Task PeriodizedPlanAndGoalRemainWhenDowngradeIsRejected()
+    {
+        var databasePath = NewDatabasePath();
+        try
+        {
+            await using var db = CreateContext(databasePath);
+            await db.Database.MigrateAsync();
+            var user = new ApplicationUser { Id = Guid.NewGuid().ToString(), UserName = "synthetic-runner@example.test" };
+            db.Users.Add(user);
+            var date = new DateOnly(2026, 8, 1);
+            var plan = new RunningPlan
+            {
+                Id = Guid.NewGuid(), UserId = user.Id, Version = Guid.NewGuid(), IsActive = true,
+                UsesPeriodization = true, PreferredLongDay = DayOfWeek.Sunday, TargetDate = date.AddDays(28),
+                CreatedAtUtc = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc), TargetDistanceKm = 10m,
+                WeeklyFrequency = 3, ThirtyMinuteDistanceKm = 5m,
+                Sessions =
+                [
+                    new RunningSession { Id = Guid.NewGuid(), Date = date.AddDays(28), Kind = RunningSessionKind.Goal,
+                        PlannedDistanceKm = 10m, PaceMinSecondsPerKm = 360, PaceMaxSecondsPerKm = 410, Structure = "Syntetisk mål" }
+                ]
+            };
+            db.RunningPlans.Add(plan);
+            await db.SaveChangesAsync();
+
+            var failure = await Assert.ThrowsAsync<SqliteException>(
+                () => db.GetService<IMigrator>().MigrateAsync(RunningPlanGoalProfileMigration));
+            Assert.Contains("NoPeriodizedRunningPlans", failure.Message);
+            Assert.Contains(RunningPlanWeekPreferencesMigration, await db.Database.GetAppliedMigrationsAsync());
+            db.ChangeTracker.Clear();
+            var existing = await db.RunningPlans.Include(x => x.Sessions).SingleAsync();
+            Assert.True(existing.UsesPeriodization);
+            Assert.Equal(DayOfWeek.Sunday, existing.PreferredLongDay);
+            Assert.Equal(RunningSessionKind.Goal, Assert.Single(existing.Sessions).Kind);
+        }
+        finally
+        {
+            DeleteDatabase(databasePath);
+        }
+    }
 
     [Fact]
     public async Task LatestMigrationAppliesToEmptyDatabase()
@@ -57,7 +174,8 @@ public sealed class RegistrationMigrationTests
                     ConsolidateNutritionGoalsAndReceiptsMigration, UserNutritionFoodsMigration,
                     NutritionFoodAdditionReceiptsMigration, NutritionRecipeAdditionReceiptsMigration,
                     NutritionRecipeCreationReceiptsMigration, ScheduledNotificationsMigration, PersistentSessionsMigration, ThemePreferenceMigration, PrivateDiaryMigration,
-                    StrengthExerciseCatalogMigration, ExpandStrengthExerciseCatalogMigration, StrengthExercisePhotosMigration],
+                    StrengthExerciseCatalogMigration, ExpandStrengthExerciseCatalogMigration, StrengthExercisePhotosMigration,
+                    RunningPlanGoalProfileMigration, RunningPlanWeekPreferencesMigration],
                 await dbContext.Database.GetAppliedMigrationsAsync());
             var columns = await ReadUserColumnsAsync(databasePath);
             Assert.Contains("RegisteredAt", columns);

@@ -70,11 +70,38 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("GoalDurationSeconds")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("INTEGER");
 
                     b.Property<int>("Level")
                         .HasColumnType("INTEGER");
+
+                    b.Property<int?>("PreferredEasyDay")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("PreferredLongDay")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("PreferredQualityDay")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<decimal?>("RecentLongestRunKm")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal?>("RecentResultDistanceKm")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("RecentResultDurationSeconds")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<decimal?>("RecentWeeklyDistanceKm")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("TEXT");
 
                     b.Property<DateTime?>("ReplacedAtUtc")
                         .HasColumnType("TEXT");
@@ -90,9 +117,15 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                         .HasPrecision(5, 2)
                         .HasColumnType("TEXT");
 
+                    b.Property<bool?>("TrainingBaseUncertain")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("UserId")
                         .IsRequired()
                         .HasColumnType("TEXT");
+
+                    b.Property<bool>("UsesPeriodization")
+                        .HasColumnType("INTEGER");
 
                     b.Property<Guid>("Version")
                         .IsConcurrencyToken()

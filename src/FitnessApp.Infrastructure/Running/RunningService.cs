@@ -41,9 +41,17 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
 
     public async Task<RunningPlanData?> GetPlanAsync(string userId, Guid planId, CancellationToken cancellationToken)
     {
-        var plan = await QueryPlans().SingleOrDefaultAsync(plan => plan.Id == planId && plan.UserId == userId,
-            cancellationToken);
+        var plan = await QueryPlans().SingleOrDefaultAsync(plan => plan.Id == planId && plan.UserId == userId &&
+            (plan.IsActive || plan.ReplacedAtUtc != null), cancellationToken);
         return plan is null ? null : await MapPlanAsync(plan, cancellationToken);
+    }
+
+    public RunningPlanAssessment? AssessPlan(string userId, RunningPlanInput input)
+    {
+        var today = Today();
+        return IsValidPlanInput(userId, input, today, allowMissingDate: true)
+            ? RunningPlanFeasibility.Evaluate(input, today)
+            : null;
     }
 
     public async Task<RunningPlanResult> CreatePlanAsync(string userId, RunningPlanInput input,
@@ -55,12 +63,19 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
             return new RunningPlanResult(RunningStatus.Invalid);
         }
 
+        var assessment = RunningPlanFeasibility.Evaluate(input, today);
+        if (!assessment.IsFeasible)
+        {
+            return new RunningPlanResult(RunningStatus.Infeasible, Assessment: assessment);
+        }
+
         if (await ActivePlanExistsAsync(userId, cancellationToken))
         {
             return new RunningPlanResult(RunningStatus.ReplacementRequired);
         }
 
-        var plan = new RunningPlanGenerator().Generate(userId, input, today, UtcNow());
+        var plan = new RunningPlanGenerator().Generate(userId, RunningPlanFeasibility.WithPaceEstimate(input), today,
+            UtcNow());
         if (plan is null)
         {
             return new RunningPlanResult(RunningStatus.Infeasible);
@@ -116,7 +131,14 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
             return new RunningPlanResult(RunningStatus.Conflict);
         }
 
-        var replacement = new RunningPlanGenerator().Generate(userId, input.Plan, today, UtcNow());
+        var assessment = RunningPlanFeasibility.Evaluate(input.Plan, today);
+        if (!assessment.IsFeasible)
+        {
+            return new RunningPlanResult(RunningStatus.Infeasible, Assessment: assessment);
+        }
+
+        var replacement = new RunningPlanGenerator().Generate(userId, RunningPlanFeasibility.WithPaceEstimate(input.Plan),
+            today, UtcNow());
         if (replacement is null)
         {
             return new RunningPlanResult(RunningStatus.Infeasible);
@@ -152,6 +174,48 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
         }
     }
 
+    public async Task<RunningStatus> DeletePlanAsync(string userId, Guid planId, Guid version,
+        CancellationToken cancellationToken)
+    {
+        if (version == Guid.Empty)
+        {
+            return RunningStatus.Invalid;
+        }
+
+        var ownedPlan = db.RunningPlans.Where(plan => plan.Id == planId && plan.UserId == userId);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var updated = await ownedPlan.Where(plan => plan.IsActive && plan.Version == version)
+            .ExecuteUpdateAsync(updates => updates.SetProperty(plan => plan.IsActive, false), cancellationToken);
+        if (updated == 0)
+        {
+            var current = await ownedPlan.Select(plan => new { plan.IsActive, plan.ReplacedAtUtc })
+                .SingleOrDefaultAsync(cancellationToken);
+            return current switch
+            {
+                null => RunningStatus.NotFound,
+                { IsActive: false, ReplacedAtUtc: null } => RunningStatus.Saved,
+                _ => RunningStatus.Conflict
+            };
+        }
+
+        var unfinishedSessions = db.RunningSessions.Where(session => session.PlanId == planId &&
+            !db.RunningResults.Any(result => result.SessionId == session.Id));
+        if (await unfinishedSessions.AnyAsync(session => session.StartedAtUtc != null, cancellationToken))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return RunningStatus.SessionInProgress;
+        }
+
+        await db.CalendarOccurrenceMoves.Where(move => move.UserId == userId && move.Kind == CalendarOccurrenceKind.Running &&
+                move.ScopeId == planId && unfinishedSessions.Any(session => session.Id == move.SourceId))
+            .ExecuteDeleteAsync(cancellationToken);
+        await unfinishedSessions.ExecuteDeleteAsync(cancellationToken);
+        await db.RunningPlanDays.Where(day => day.PlanId == planId).ExecuteDeleteAsync(cancellationToken);
+        // The inactive plan without a replacement remains only as the owner of the retained completed sessions.
+        await transaction.CommitAsync(cancellationToken);
+        return RunningStatus.Saved;
+    }
+
     public async Task<RunningPlanResult> UpdatePlanScheduleAsync(string userId, Guid planId,
         UpdateRunningPlanScheduleInput input, CancellationToken cancellationToken)
     {
@@ -179,13 +243,18 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
 
         var today = Today();
         var planStartDate = CopenhagenDate(plan.CreatedAtUtc);
+        var easyDay = RetainedPreference(input.SelectedDays!, plan.PreferredEasyDay);
+        var longDay = RetainedPreference(input.SelectedDays!, plan.PreferredLongDay);
+        var qualityDay = RetainedPreference(input.SelectedDays!, plan.PreferredQualityDay);
         var regeneratedSchedule = new RunningPlanGenerator().Generate(userId, new RunningPlanInput(
             plan.Level,
             plan.ThirtyMinuteDistanceKm,
             plan.TargetDistanceKm,
             plan.TargetDate,
             plan.WeeklyFrequency,
-            input.SelectedDays), planStartDate, UtcNow());
+            input.SelectedDays, plan.RecentWeeklyDistanceKm, plan.RecentLongestRunKm, plan.TrainingBaseUncertain,
+            plan.RecentResultDistanceKm, plan.RecentResultDurationSeconds, plan.GoalDurationSeconds,
+            easyDay, longDay, qualityDay), planStartDate, UtcNow(), plan.UsesPeriodization);
         if (regeneratedSchedule is null)
         {
             return new RunningPlanResult(RunningStatus.Infeasible);
@@ -194,13 +263,14 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
         var nextVersion = Guid.NewGuid();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        // Updating the version obtains the same SQLite write lock that session start, completion and plan replacement
-        // use. The predicate makes a stale edit, replacement, or currently active run a clean conflict.
+        // Obtain the same SQLite write lock that session start, completion and plan replacement use without
+        // advancing the version until the proposed schedule has been checked.
         var lockedPlan = await db.RunningPlans.Where(candidate => candidate.Id == planId && candidate.UserId == userId &&
                 candidate.IsActive && candidate.Version == input.Version &&
                 !db.RunningSessions.Any(session => session.PlanId == candidate.Id && session.StartedAtUtc != null &&
                     !db.RunningResults.Any(result => result.SessionId == session.Id)))
-            .ExecuteUpdateAsync(updates => updates.SetProperty(candidate => candidate.Version, nextVersion), cancellationToken);
+            .ExecuteUpdateAsync(updates => updates.SetProperty(candidate => candidate.Version, candidate => candidate.Version),
+                cancellationToken);
         if (lockedPlan == 0)
         {
             await transaction.RollbackAsync(cancellationToken);
@@ -213,28 +283,84 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
                 session.Id,
                 session.Date,
                 session.Position,
+                session.Kind,
                 session.StartedAtUtc,
-                HasResult = db.RunningResults.Any(result => result.SessionId == session.Id)
+                session.PlannedDistanceKm,
+                ResultDate = db.RunningResults.Where(result => result.SessionId == session.Id)
+                    .Select(result => (DateOnly?)result.Date).FirstOrDefault(),
+                ResultDistance = db.RunningResults.Where(result => result.SessionId == session.Id)
+                    .Select(result => result.DistanceKm).FirstOrDefault()
             })
             .ToListAsync(cancellationToken);
 
-        var movedSessionIds = await db.CalendarOccurrenceMoves.AsNoTracking()
+        var movedSessions = await db.CalendarOccurrenceMoves.AsNoTracking()
             .Where(move => move.UserId == userId && move.Kind == CalendarOccurrenceKind.Running &&
                            move.ScopeId == planId)
-            .Select(move => move.SourceId)
-            .ToArrayAsync(cancellationToken);
+            .Select(move => new { move.SourceId, move.OriginalDate, move.TargetDate })
+            .ToListAsync(cancellationToken);
+        var movedSessionIds = movedSessions.Select(move => move.SourceId).Distinct().ToArray();
         var movedSessionIdSet = movedSessionIds.ToHashSet();
 
         // A scheduled date is immutable once it has arrived, a run was started, a result was associated with it,
         // or the calendar has moved that one occurrence. In particular, an early result can live on a future
         // scheduled date and must never be detached or deleted.
         var preservedSessions = currentSessions.Where(session => session.Date <= today || session.StartedAtUtc is not null ||
-                session.HasResult || movedSessionIdSet.Contains(session.Id))
+                session.Kind == RunningSessionKind.Goal || session.ResultDate.HasValue || movedSessionIdSet.Contains(session.Id))
             .ToArray();
         var preservedDates = preservedSessions.Select(session => session.Date).ToHashSet();
+        var preservedLoadDates = new HashSet<DateOnly>();
+        var preservedPreparation = false;
+        if (plan.UsesPeriodization)
+        {
+            var movesByOccurrence = movedSessions.ToDictionary(move => (move.SourceId, move.OriginalDate), move => move.TargetDate);
+            foreach (var preserved in preservedSessions)
+            {
+                var effectiveDate = movesByOccurrence.GetValueOrDefault((preserved.Id, preserved.Date), preserved.Date);
+                preservedDates.Add(effectiveDate);
+                if (RunningPlanPeriodization.IsDemanding(preserved.Kind))
+                {
+                    preservedLoadDates.Add(preserved.ResultDate ?? effectiveDate);
+                }
+                preservedPreparation |= preserved.Kind != RunningSessionKind.Goal &&
+                    RunningPlanPeriodization.IsPreparationExposure(plan.TargetDistanceKm, plan.TargetDate,
+                        preserved.ResultDate ?? effectiveDate, preserved.ResultDistance ?? preserved.PlannedDistanceKm);
+            }
+        }
 
+        var proposedSessions = regeneratedSchedule.Sessions.Where(session => session.Date > today &&
+            !preservedDates.Contains(session.Date)).OrderBy(session => session.Date).ThenBy(session => session.Position).ToArray();
+        if (plan.UsesPeriodization)
+        {
+            foreach (var proposed in proposedSessions.Where(session => RunningPlanPeriodization.IsDemanding(session.Kind)))
+            {
+                if (preservedLoadDates.Contains(proposed.Date.AddDays(-1)) || preservedLoadDates.Contains(proposed.Date.AddDays(1)))
+                {
+                    proposed.Kind = RunningSessionKind.Easy;
+                    proposed.PlannedDistanceKm = decimal.Max(0.2m,
+                        decimal.Round(proposed.PlannedDistanceKm * 0.65m, 2, MidpointRounding.ToZero));
+                    (proposed.PaceMinSecondsPerKm, proposed.PaceMaxSecondsPerKm) =
+                        RunningPlanGenerator.PaceFor(RunningSessionKind.Easy, plan.Level, plan.ThirtyMinuteDistanceKm, 15);
+                    proposed.Structure = "Restitution: Løb kort og roligt i samtaletempo omkring det bevarede pas.";
+                }
+            }
+
+            if (!preservedPreparation && !proposedSessions.Any(session => session.Kind != RunningSessionKind.Goal &&
+                    RunningPlanPeriodization.IsPreparationExposure(plan.TargetDistanceKm, plan.TargetDate, session.Date,
+                        session.PlannedDistanceKm)))
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return new RunningPlanResult(RunningStatus.Infeasible);
+            }
+        }
+
+        await db.RunningPlans.Where(candidate => candidate.Id == planId)
+            .ExecuteUpdateAsync(updates => updates.SetProperty(candidate => candidate.Version, nextVersion)
+                .SetProperty(candidate => candidate.PreferredEasyDay, easyDay)
+                .SetProperty(candidate => candidate.PreferredLongDay, longDay)
+                .SetProperty(candidate => candidate.PreferredQualityDay, qualityDay), cancellationToken);
         var removableSessions = db.RunningSessions.Where(session => session.PlanId == planId && session.Date > today &&
-            session.StartedAtUtc == null && !db.RunningResults.Any(result => result.SessionId == session.Id));
+            session.Kind != RunningSessionKind.Goal && session.StartedAtUtc == null &&
+            !db.RunningResults.Any(result => result.SessionId == session.Id));
         if (movedSessionIds.Length > 0)
         {
             removableSessions = removableSessions.Where(session => !movedSessionIds.Contains(session.Id));
@@ -253,8 +379,7 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
         // Keep the positions of preserved history untouched. Newly generated sessions receive positions after that
         // history, which also avoids unique (PlanId, Position) collisions after a partial regeneration.
         var nextPosition = preservedSessions.Length == 0 ? 0 : preservedSessions.Max(session => session.Position) + 1;
-        foreach (var generatedSession in regeneratedSchedule.Sessions.Where(session => session.Date > today &&
-                     !preservedDates.Contains(session.Date)).OrderBy(session => session.Date).ThenBy(session => session.Position))
+        foreach (var generatedSession in proposedSessions)
         {
             db.RunningSessions.Add(new RunningSession
             {
@@ -663,7 +788,10 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
             plan.SelectedDays.OrderBy(day => Array.IndexOf(WeekdayOrder, day.DayOfWeek)).Select(day => day.DayOfWeek).ToArray(),
             plan.Sessions.OrderBy(session => EffectiveSessionDate(session, movedDatesBySession)).ThenBy(session => session.Position)
                 .Select(session => Map(session, results.GetValueOrDefault(session.Id),
-                    EffectiveSessionDate(session, movedDatesBySession))).ToArray());
+                    EffectiveSessionDate(session, movedDatesBySession))).ToArray(), plan.RecentWeeklyDistanceKm,
+            plan.RecentLongestRunKm, plan.TrainingBaseUncertain, plan.RecentResultDistanceKm,
+            plan.RecentResultDurationSeconds, plan.GoalDurationSeconds, plan.PreferredEasyDay, plan.PreferredLongDay,
+            plan.PreferredQualityDay, plan.UsesPeriodization);
     }
 
     private async Task<Dictionary<Guid, RunningResult>> ResultsBySessionAsync(string userId,
@@ -749,26 +877,49 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
             : new RunningSessionResult(RunningStatus.Saved, current);
     }
 
-    private bool IsValidPlanInput(string userId, RunningPlanInput? input, DateOnly today)
+    private static bool IsValidPlanInput(string userId, RunningPlanInput? input, DateOnly today, bool allowMissingDate = false)
     {
         if (string.IsNullOrWhiteSpace(userId) || input is null ||
             !Enum.IsDefined(typeof(RunningLevel), input.Level) ||
-            !RunningRules.IsValidThirtyMinuteDistance(input.ThirtyMinuteDistanceKm) ||
+            (input.ThirtyMinuteDistanceKm != 0m && !RunningRules.IsValidThirtyMinuteDistance(input.ThirtyMinuteDistanceKm)) ||
             !RunningRules.IsValidTargetDistance(input.TargetDistanceKm) || input.WeeklyFrequency is < 1 or > 7 ||
-            input.TargetDate < today.AddDays(RunningRules.MinPlanLengthDays) ||
-            input.TargetDate > today.AddDays(RunningRules.MaxPlanLengthDays) ||
-            !IsValidSelectedDays(input.SelectedDays, input.WeeklyFrequency))
+            ((!allowMissingDate || input.TargetDate != default) &&
+                (input.TargetDate < today.AddDays(RunningRules.MinPlanLengthDays) ||
+                 input.TargetDate > today.AddDays(RunningRules.MaxPlanLengthDays))) ||
+            !IsValidSelectedDays(input.SelectedDays, input.WeeklyFrequency) ||
+            !IsValidPreferences(input))
         {
             return false;
         }
 
-        return true;
+        return input.RecentWeeklyDistanceKm is not (< 0m or > RunningRules.MaxRecentWeeklyDistanceKm) &&
+            input.RecentLongestRunKm is not (< 0m or > RunningRules.MaxResultDistanceKm) &&
+            RunningRules.IsValidResultDistance(input.RecentResultDistanceKm) &&
+            RunningRules.IsValidDuration(input.RecentResultDurationSeconds) &&
+            (input.RecentResultDistanceKm.HasValue == input.RecentResultDurationSeconds.HasValue) &&
+            (input.RecentResultDistanceKm is null ||
+                input.RecentResultDurationSeconds!.Value / input.RecentResultDistanceKm.Value >= RunningRules.MinPaceSecondsPerKm) &&
+            (input.GoalDurationSeconds is null || RunningRules.IsValidDuration(input.GoalDurationSeconds) &&
+                input.GoalDurationSeconds.Value / input.TargetDistanceKm >= RunningRules.MinPaceSecondsPerKm) &&
+            (input.ThirtyMinuteDistanceKm != 0m || input.TrainingBaseUncertain is true ||
+                input.RecentWeeklyDistanceKm.HasValue && input.RecentLongestRunKm.HasValue ||
+                input.RecentResultDistanceKm.HasValue);
     }
 
     private static bool IsValidSelectedDays(IReadOnlyList<DayOfWeek>? selectedDays, int weeklyFrequency) =>
         weeklyFrequency is >= 1 and <= 7 && selectedDays is not null && selectedDays.Count == weeklyFrequency &&
         selectedDays.Distinct().Count() == selectedDays.Count &&
         selectedDays.All(day => day is >= DayOfWeek.Sunday and <= DayOfWeek.Saturday);
+
+    private static bool IsValidPreferences(RunningPlanInput input)
+    {
+        DayOfWeek?[] preferences = [input.PreferredEasyDay, input.PreferredLongDay, input.PreferredQualityDay];
+        var chosen = preferences.OfType<DayOfWeek>().ToArray();
+        return chosen.Distinct().Count() == chosen.Length && chosen.All(input.SelectedDays!.Contains);
+    }
+
+    private static DayOfWeek? RetainedPreference(IReadOnlyList<DayOfWeek> selectedDays, DayOfWeek? previous) =>
+        previous is { } day && selectedDays.Contains(day) ? day : null;
 
     private bool IsValidResult(DateOnly date, decimal? distanceKm, int? durationSeconds, int? averageHeartRate,
         string? note, bool requireDistanceAndDuration)

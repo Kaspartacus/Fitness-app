@@ -13,6 +13,11 @@
         <span class="strength-header-spacer"></span>
     </header>
 
+    @if (planDeleted)
+    {
+        <p class="strength-feedback" role="status">Løbeplanen er slettet. Gennemførte løb er stadig i historikken.</p>
+    }
+
     @if (isLoading)
     {
         <p class="strength-feedback" role="status">Indlæser løbeplan…</p>
@@ -30,8 +35,20 @@
         <section class="running-goal-card" aria-label="Planoversigt">
             <p class="strength-overline">Din plan</p>
             <h2>@RunningPresentation.Distance(plan.TargetDistanceKm)</h2>
+            @if (plan.GoalDurationSeconds is { } goalDuration)
+            {
+                <p>Ønsket sluttid @RunningPresentation.Duration(goalDuration)</p>
+            }
             <p>@LevelName(plan.Level) · @plan.WeeklyFrequency @(plan.WeeklyFrequency == 1 ? "dag" : "dage") om ugen</p>
+            @if (plan.UsesPeriodization && plan.WeeklyFrequency <= 2)
+            {
+                <p>Turenes længde og type varierer fra uge til uge med plads til restitution.</p>
+            }
             <div class="running-plan-progress"><div><span>@Completed(plan) af @plan.Sessions.Count ture</span><strong>@Progress(plan) %</strong></div><div class="strength-progress-track"><span style="width: @Progress(plan)%"></span></div></div>
+            @if (goalWeek >= 0)
+            {
+                <button class="strength-secondary-button running-goal-week-button" type="button" @onclick="() => SelectWeek(goalWeek)">Se målugen</button>
+            }
         </section>
 
         @if (weeks.Count > 0)
@@ -48,12 +65,16 @@
                         </button>
                         <button class="running-week-navigation" type="button" @onclick="SelectNextWeek" disabled="@(selectedWeek == weeks.Count - 1)" aria-label="Næste uge" title="Næste uge">›</button>
                     </div>
+                    @if (plan.UsesPeriodization)
+                    {
+                        <p class="running-week-training-total">Træning i ugen @RunningPresentation.Distance(weeks[selectedWeek].Sessions.Where(session => session.Kind != RunningSessionKind.Goal).Sum(session => session.PlannedDistanceKm))</p>
+                    }
                     <div class="running-session-list" style="margin-top: .9rem">
                         @foreach (var session in weeks[selectedWeek].Sessions)
                         {
                             <a class="running-session-row" href="@($"/loeb/plan/{session.Id}")">
                                 <span class="running-session-date">@ShortDay(session.Date)<br />@session.Date.Day</span>
-                                <span class="running-session-copy"><strong>@KindName(session.Kind)</strong><span>@RunningPresentation.Distance(session.PlannedDistanceKm) · @RunningPresentation.PaceRange(session.PaceMinSecondsPerKm, session.PaceMaxSecondsPerKm)</span>@if (session.State == RunningSessionState.Completed) { <span class="running-session-status is-complete">Gennemført</span> } else if (session.State == RunningSessionState.Started) { <span class="running-session-status is-active">I gang</span> }</span>
+                                <span class="running-session-copy"><strong>@RunningPresentation.KindName(session.Kind)</strong><span>@RunningPresentation.Distance(session.PlannedDistanceKm) · @RunningPresentation.PaceRange(session.PaceMinSecondsPerKm, session.PaceMaxSecondsPerKm)</span>@if (session.State == RunningSessionState.Completed) { <span class="running-session-status is-complete">Gennemført</span> } else if (session.State == RunningSessionState.Started) { <span class="running-session-status is-active">I gang</span> }</span>
                                 <span class="running-session-chevron" aria-hidden="true">›</span>
                             </a>
                         }
@@ -65,7 +86,24 @@
         {
             <section class="strength-empty-compact"><p>Planen har endnu ingen planlagte ture.</p></section>
         }
+        <div class="strength-program-actions">
+            <button type="button" class="strength-danger-link" @onclick="OpenDeleteDialog">Slet løbeplan</button>
+        </div>
     }
+
+    <ModalDialog IsOpen="@deleteDialogOpen" Title="Slet løbeplan?"
+                 Description="Planen og alle ture uden et gemt resultat fjernes fra planen og kalenderen. Gennemførte løb bliver i historikken. Sletningen kan ikke fortrydes."
+                 InitialFocusSelector="[data-modal-cancel]" Destructive="true" ShowCloseButton="false"
+                 DismissOnBackdrop="@(!isDeleting)" DismissOnEscape="@(!isDeleting)" OnDismiss="CloseDeleteDialog">
+        @if (deleteError is not null)
+        {
+            <p class="strength-field-error" role="alert">@deleteError</p>
+        }
+        <div class="app-modal-actions">
+            <button class="strength-quiet-button" type="button" data-modal-cancel @onclick="CloseDeleteDialog" disabled="@isDeleting">Annuller</button>
+            <button class="strength-danger-button" type="button" @onclick="DeletePlanAsync" disabled="@isDeleting">@(isDeleting ? "Sletter …" : "Slet løbeplan")</button>
+        </div>
+    </ModalDialog>
 
     <ModalDialog IsOpen="@weekPickerOpen" Title="Vælg uge" Description="Vælg den uge i planen, du vil se." InitialFocusSelector="[data-week-selected='true']" OnDismiss="CloseWeekPicker">
         <div class="running-week-list" aria-label="Planens uger">
@@ -88,7 +126,12 @@
     private RunningPlanResponse? plan;
     private bool isLoading;
     private string? error;
+    private bool deleteDialogOpen;
+    private bool isDeleting;
+    private bool planDeleted;
+    private string? deleteError;
     private int selectedWeek = -1;
+    private int goalWeek = -1;
     private bool weekPickerOpen;
     private List<PlanWeek> weeks = [];
 
@@ -108,8 +151,51 @@
         error = overview.Error;
         weeks = plan is null ? [] : BuildWeeks(plan.Sessions);
         selectedWeek = SelectInitialWeek(weeks);
+        goalWeek = weeks.FindIndex(week => week.Sessions.Any(session => session.Kind == RunningSessionKind.Goal));
         weekPickerOpen = false;
         isLoading = false;
+    }
+
+    private void OpenDeleteDialog()
+    {
+        deleteError = null;
+        deleteDialogOpen = true;
+    }
+
+    private void CloseDeleteDialog()
+    {
+        if (!isDeleting)
+        {
+            deleteDialogOpen = false;
+        }
+    }
+
+    private async Task DeletePlanAsync()
+    {
+        if (isDeleting || plan is not { } current)
+        {
+            return;
+        }
+
+        isDeleting = true;
+        deleteError = null;
+        try
+        {
+            var deleted = await Running.DeletePlanAsync(current.Id, current.Version);
+            if (!deleted.Succeeded)
+            {
+                deleteError = deleted.Error;
+                return;
+            }
+
+            deleteDialogOpen = false;
+            planDeleted = true;
+            await LoadAsync();
+        }
+        finally
+        {
+            isDeleting = false;
+        }
     }
 
     private static List<PlanWeek> BuildWeeks(IReadOnlyList<RunningSessionResponse> sessions) => sessions
@@ -165,16 +251,18 @@
 
     private static int Completed(RunningPlanResponse source) => source.Sessions.Count(session => session.State == RunningSessionState.Completed);
     private static int Progress(RunningPlanResponse source) => source.Sessions.Count == 0 ? 0 : (int)Math.Round(Completed(source) * 100m / source.Sessions.Count, MidpointRounding.AwayFromZero);
-    private static string ShortDay(DateOnly date) => date.ToString("ddd", System.Globalization.CultureInfo.GetCultureInfo("da-DK"));
+    private static string ShortDay(DateOnly date) => RunningPresentation.Weekday(date.DayOfWeek)[..3];
     private static string WeekRange(PlanWeek week)
     {
-        var culture = System.Globalization.CultureInfo.GetCultureInfo("da-DK");
-        var startFormat = week.Start.Year == week.End.Year ? "ddd d. MMM" : "ddd d. MMM yyyy";
-        var endFormat = "ddd d. MMM yyyy";
-        return $"{week.Start.ToString(startFormat, culture)}–{week.End.ToString(endFormat, culture)}";
+        var start = RunningPresentation.ShortDate(week.Start);
+        if (week.Start.Year != week.End.Year)
+        {
+            start += $" {week.Start.Year}";
+        }
+
+        return $"{start}–{RunningPresentation.ShortDate(week.End)} {week.End.Year}";
     }
     private static string LevelName(RunningLevel level) => level switch { RunningLevel.NewToRunning => "Helt ny", RunningLevel.Beginner => "Begynder", RunningLevel.Recreational => "Let øvet", RunningLevel.Trained => "Øvet", _ => "Erfaren" };
-    private static string KindName(RunningSessionKind kind) => kind switch { RunningSessionKind.Easy => "Rolig tur", RunningSessionKind.Tempo => "Tempotur", RunningSessionKind.Intervals => "Intervaller", _ => "Lang tur" };
 
     private sealed record PlanWeek(DateOnly Start, DateOnly End, IReadOnlyList<RunningSessionResponse> Sessions);
 }
