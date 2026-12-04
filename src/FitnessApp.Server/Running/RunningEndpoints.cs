@@ -16,9 +16,11 @@ internal static class RunningEndpoints
 
         group.MapGet("/overview", GetOverviewAsync);
         group.MapGet("/plans/{planId:guid}", GetPlanAsync);
+        group.MapPost("/plans/assessment", AssessPlan);
         group.MapPost("/plans", CreatePlanAsync);
         group.MapPut("/plans/{planId:guid}/schedule", UpdatePlanScheduleAsync);
         group.MapPut("/plans/{activePlanId:guid}", ReplacePlanAsync);
+        group.MapDelete("/plans/{planId:guid}", DeletePlanAsync);
         group.MapGet("/sessions", ListSessionsAsync);
         group.MapGet("/sessions/{sessionId:guid}", GetSessionAsync);
         group.MapPost("/sessions/{sessionId:guid}/start", StartSessionAsync);
@@ -44,6 +46,21 @@ internal static class RunningEndpoints
             ? Results.Ok(Map(plan))
             : Results.NotFound(MissingPlan());
 
+    private static IResult AssessPlan(RunningPlanRequest? request, ClaimsPrincipal user, IRunningService service)
+    {
+        if (request is null)
+        {
+            return InvalidPlan();
+        }
+
+        var assessment = service.AssessPlan(Owner(user), ToInput(request));
+        return assessment is null
+            ? InvalidPlan()
+            : Results.Ok(new RunningPlanAssessmentResponse(assessment.IsFeasible, assessment.EarliestTargetDate,
+                assessment.RequiresStagedGoal, AssessmentMessage(assessment, request.TargetDate != default),
+                assessment.MinimumWeeklyFrequency));
+    }
+
     private static async Task<IResult> CreatePlanAsync(
         RunningPlanRequest? request,
         ClaimsPrincipal user,
@@ -61,7 +78,7 @@ internal static class RunningEndpoints
             return Results.Created($"/api/running/plans/{plan.Id}", Map(plan));
         }
 
-        return PlanStatus(result.Status);
+        return PlanStatus(result.Status, result.Assessment);
     }
 
     private static async Task<IResult> ReplacePlanAsync(
@@ -83,8 +100,20 @@ internal static class RunningEndpoints
             cancellationToken);
         return result.Status is RunningStatus.Saved && result.Plan is { } plan
             ? Results.Ok(Map(plan))
-            : PlanStatus(result.Status);
+            : PlanStatus(result.Status, result.Assessment);
     }
+
+    private static async Task<IResult> DeletePlanAsync(Guid planId, Guid? version, ClaimsPrincipal user,
+        IRunningService service, CancellationToken cancellationToken) =>
+        (await service.DeletePlanAsync(Owner(user), planId, version.GetValueOrDefault(), cancellationToken)) switch
+        {
+            RunningStatus.Saved => Results.NoContent(),
+            RunningStatus.NotFound => Results.NotFound(MissingPlan()),
+            RunningStatus.Invalid => Validation("Version", "Genindlæs løbeplanen, før du sletter den."),
+            RunningStatus.Conflict => Results.Conflict(new { title = "Løbeplanen er ændret. Genindlæs siden, og prøv igen." }),
+            RunningStatus.SessionInProgress => Results.Conflict(new { title = "Afslut eller annullér turen, der er i gang, før du sletter løbeplanen." }),
+            _ => Unexpected()
+        };
 
     private static async Task<IResult> UpdatePlanScheduleAsync(
         Guid planId,
@@ -221,7 +250,7 @@ internal static class RunningEndpoints
             : ResultStatus(result.Status, result.Result);
     }
 
-    private static IResult PlanStatus(RunningStatus status) => status switch
+    private static IResult PlanStatus(RunningStatus status, RunningPlanAssessment? assessment = null) => status switch
     {
         RunningStatus.NotFound => Results.NotFound(MissingPlan()),
         RunningStatus.Conflict => Results.Conflict(new
@@ -234,10 +263,43 @@ internal static class RunningEndpoints
         }),
         RunningStatus.Infeasible => Results.Problem(
             statusCode: StatusCodes.Status422UnprocessableEntity,
-            title: "Målet kan ikke nås realistisk med den valgte dato og ugentlige frekvens. Justér planens mål, dato eller træningsdage."),
-        RunningStatus.Invalid => Validation("Plan", "Kontrollér niveau, distance på 30 minutter, måldistance, måldato, ugentlig frekvens og træningsdage."),
+            title: assessment is null
+                ? "Målet kan ikke planlægges med den valgte dato og de valgte træningsdage."
+                : AssessmentMessage(assessment)),
+        RunningStatus.Invalid => InvalidPlan(),
         _ => Unexpected()
     };
+
+    private static IResult InvalidPlan() => Validation("Plan",
+        "Kontrollér løbegrundlag, mål, træningsdage og ugedagspræferencer.");
+
+    private static string AssessmentMessage(RunningPlanAssessment assessment, bool hasTargetDate = true)
+    {
+        var date = assessment.EarliestTargetDate.ToString("d. MMMM yyyy", CultureInfo.GetCultureInfo("da-DK"));
+        var message = $"Tidligste vurderede måldato er {date}.";
+        if (assessment.NoSupportedPreparation)
+        {
+            message = "Appen kan ikke planlægge nok træning frem mod distancen inden for et år med dit løbegrundlag og dine løbedage. Vælg et kortere delmål.";
+        }
+        else if (assessment.RequiresStagedGoal)
+        {
+            message += " Målet ligger uden for et års planlægning. Vælg et kortere delmål.";
+        }
+        else if (assessment.MinimumWeeklyFrequency is { } minimum)
+        {
+            message = $"Denne måldistance kræver mindst {minimum} løbedage om ugen i appens planer. Vælg flere dage eller et kortere delmål.";
+        }
+        else if (hasTargetDate)
+        {
+            message = assessment.IsFeasible
+                ? $"Måldatoen passer til det angivne løbegrundlag. Tidligste vurderede dato er {date}."
+                : $"Dit mål kræver mere træningstid. Vælg {date} eller en senere måldato.";
+        }
+
+        return assessment.NeedsPaceInput
+            ? message + " Tilføj et nyligt resultat eller et temposkøn, så sluttiden kan indgå i vurderingen."
+            : message;
+    }
 
     private static IResult SessionStatus(RunningStatus status, RunningSessionData? currentSession = null) => status switch
     {
@@ -329,7 +391,13 @@ internal static class RunningEndpoints
         request.TargetDistanceKm,
         request.TargetDate,
         request.WeeklyFrequency,
-        request.SelectedDays?.ToArray());
+        request.SelectedDays?.ToArray(),
+        request.RecentWeeklyDistanceKm,
+        request.RecentLongestRunKm,
+        request.TrainingBaseUncertain,
+        request.RecentResultDistanceKm,
+        request.RecentResultDurationSeconds,
+        request.GoalDurationSeconds, request.PreferredEasyDay, request.PreferredLongDay, request.PreferredQualityDay);
 
     private static ManualRunningResultInput ToInput(ManualRunningResultRequest request) => new(
         request.CompletionId,
@@ -372,7 +440,14 @@ internal static class RunningEndpoints
         plan.TargetDate,
         plan.WeeklyFrequency,
         plan.SelectedDays.ToArray(),
-        plan.Sessions.Select(Map).ToArray());
+        plan.Sessions.Select(Map).ToArray(),
+        plan.RecentWeeklyDistanceKm,
+        plan.RecentLongestRunKm,
+        plan.TrainingBaseUncertain,
+        plan.RecentResultDistanceKm,
+        plan.RecentResultDurationSeconds,
+        plan.GoalDurationSeconds, plan.PreferredEasyDay, plan.PreferredLongDay, plan.PreferredQualityDay,
+        plan.UsesPeriodization);
 
     private static RunningSessionResponse Map(RunningSessionData session) => new(
         session.Id,

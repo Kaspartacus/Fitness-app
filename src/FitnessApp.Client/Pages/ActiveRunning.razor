@@ -7,14 +7,14 @@
 @inject RunningClient Running
 @inject NavigationManager Navigation
 
-<PageTitle>@(session is null ? "Aktivt løb" : KindName(session.Kind))</PageTitle>
+<PageTitle>@(session is null ? "Aktivt løb" : RunningPresentation.KindName(session.Kind))</PageTitle>
 
 <NavigationLock ConfirmExternalNavigation="hasActiveRun" OnBeforeInternalNavigation="ConfirmNavigationAsync" />
 
 <main class="strength-app running-app strength-with-bottom-nav running-active-page" aria-labelledby="active-running-title">
     <header class="strength-back-header">
         <a class="strength-icon-button" href="@WithCalendarState($"/loeb/plan/{SessionId}")" aria-label="Afbryd løbetur" title="Afbryd løbetur">←</a>
-        <div><h1 id="active-running-title">@(session is null ? "Løbetur" : KindName(session.Kind))</h1><p class="running-active-timer">@Elapsed</p></div>
+        <div><h1 id="active-running-title">@(session is null ? "Løbetur" : RunningPresentation.KindName(session.Kind))</h1><p class="running-active-timer">@Elapsed</p></div>
         <span class="strength-header-spacer"></span>
     </header>
 
@@ -237,13 +237,6 @@
         Navigation.NavigateTo(url);
     }
 
-    private static string KindName(RunningSessionKind kind) => kind switch
-    {
-        RunningSessionKind.Easy => "Rolig tur",
-        RunningSessionKind.Tempo => "Tempotur",
-        RunningSessionKind.Intervals => "Intervaller",
-        _ => "Lang tur"
-    };
 
     private string WithCalendarState(string path) => CalendarRoute.TryParseState(RequestedMonth, RequestedDate,
         out var month, out var selectedDate)

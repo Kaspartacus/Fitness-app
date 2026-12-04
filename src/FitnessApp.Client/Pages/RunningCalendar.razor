@@ -660,7 +660,8 @@
     private static DateOnly OriginalActivityDate(CalendarActivityResponse activity) => activity.PlannedDate ?? activity.Date;
 
     private static bool CanMoveActivity(CalendarActivityResponse activity) =>
-        (IsPlannedRunning(activity) || IsPlannedStrength(activity)) && activity.Date >= BrowserToday;
+        (IsPlannedRunning(activity) && activity.RunningKind != RunningSessionKind.Goal || IsPlannedStrength(activity)) &&
+        activity.Date >= BrowserToday;
 
     private static string ActivityKey(CalendarActivityResponse activity)
     {
@@ -672,7 +673,7 @@
 
     private static string ActivityTitle(CalendarActivityResponse activity) => activity.Type switch
     {
-        CalendarActivityType.Running when activity.RunningKind is { } kind => KindName(kind),
+        CalendarActivityType.Running when activity.RunningKind is { } kind => RunningPresentation.KindName(kind),
         CalendarActivityType.Running => "Manuelt løb",
         _ => activity.Title
     };
@@ -740,13 +741,6 @@
 
     private static string ShortWeekday(DateOnly date) => WeekdayLabels[((int)date.DayOfWeek + 6) % 7];
 
-    private static string KindName(RunningSessionKind kind) => kind switch
-    {
-        RunningSessionKind.Easy => "Rolig tur",
-        RunningSessionKind.Tempo => "Tempotur",
-        RunningSessionKind.Intervals => "Intervaller",
-        _ => "Lang tur"
-    };
 
     private static DateOnly MonthStart(DateOnly value) => new(value.Year, value.Month, 1);
     private static DateOnly BrowserToday => RunningPresentation.CopenhagenToday;

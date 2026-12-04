@@ -16,17 +16,12 @@ internal sealed class RunningPlanGenerator
         DayOfWeek.Sunday
     ];
 
-    public RunningPlan? Generate(string userId, RunningPlanInput input, DateOnly today, DateTime nowUtc)
+    public RunningPlan? Generate(string userId, RunningPlanInput input, DateOnly today, DateTime nowUtc,
+        bool usePeriodization = true)
     {
         var dates = DatesFor(input.SelectedDays!, today, input.TargetDate);
-        if (dates.Count == 0)
-        {
-            return null;
-        }
-
-        var lastSessionDate = dates[^1];
-        var completedWeeks = (lastSessionDate.DayNumber - today.DayNumber) / 7;
-        if (input.TargetDistanceKm > CapacityAfterWeeks(input.ThirtyMinuteDistanceKm, completedWeeks))
+        var startingLongRun = RunningPlanFeasibility.StartingLongRunKm(input);
+        if (!usePeriodization && !FitsLegacySchedule(input, today, dates, startingLongRun))
         {
             return null;
         }
@@ -42,6 +37,16 @@ internal sealed class RunningPlanGenerator
             ThirtyMinuteDistanceKm = input.ThirtyMinuteDistanceKm,
             TargetDistanceKm = input.TargetDistanceKm,
             TargetDate = input.TargetDate,
+            RecentWeeklyDistanceKm = input.RecentWeeklyDistanceKm,
+            RecentLongestRunKm = input.RecentLongestRunKm,
+            TrainingBaseUncertain = input.TrainingBaseUncertain,
+            RecentResultDistanceKm = input.RecentResultDistanceKm,
+            RecentResultDurationSeconds = input.RecentResultDurationSeconds,
+            GoalDurationSeconds = input.GoalDurationSeconds,
+            UsesPeriodization = usePeriodization,
+            PreferredEasyDay = input.PreferredEasyDay,
+            PreferredLongDay = input.PreferredLongDay,
+            PreferredQualityDay = input.PreferredQualityDay,
             WeeklyFrequency = input.WeeklyFrequency,
             SelectedDays = input.SelectedDays!
                 .OrderBy(day => Array.IndexOf(WeekdayOrder, day))
@@ -53,13 +58,19 @@ internal sealed class RunningPlanGenerator
             selectedDay.PlanId = plan.Id;
         }
 
+        if (usePeriodization)
+        {
+            plan.Sessions = RunningPlanPeriodization.CreateSessions(plan.Id, input, today);
+            return plan;
+        }
+
         var sessionsByWeek = dates.GroupBy(date => (date.DayNumber - today.DayNumber) / 7).ToArray();
         var position = 0;
         foreach (var week in sessionsByWeek)
         {
             var weekDates = week.ToArray();
             var capacity = decimal.Min(input.TargetDistanceKm,
-                CapacityAfterWeeks(input.ThirtyMinuteDistanceKm, week.Key));
+                RunningPlanFeasibility.CapacityAfterWeeks(input, startingLongRun, week.Key));
             for (var index = 0; index < weekDates.Length; index++)
             {
                 var isLast = position == dates.Count - 1;
@@ -84,6 +95,11 @@ internal sealed class RunningPlanGenerator
         return plan;
     }
 
+    private static bool FitsLegacySchedule(RunningPlanInput input, DateOnly today, IReadOnlyList<DateOnly> dates,
+        decimal startingLongRun) =>
+        dates.Count > 0 && input.TargetDistanceKm <= RunningPlanFeasibility.CapacityAfterWeeks(input, startingLongRun,
+            (dates[^1].DayNumber - today.DayNumber) / 7);
+
     private static List<DateOnly> DatesFor(IReadOnlyList<DayOfWeek> selectedDays, DateOnly today, DateOnly targetDate)
     {
         var dates = new List<DateOnly>();
@@ -96,18 +112,6 @@ internal sealed class RunningPlanGenerator
         }
 
         return dates;
-    }
-
-    private static decimal CapacityAfterWeeks(decimal startingDistance, int completedWeeks)
-    {
-        var capacity = startingDistance;
-        for (var week = 0; week < completedWeeks; week++)
-        {
-            // Rounding toward zero keeps every stored weekly increase at or below ten percent.
-            capacity = decimal.Round(capacity * 1.10m, 2, MidpointRounding.ToZero);
-        }
-
-        return capacity;
     }
 
     private static RunningSessionKind KindFor(RunningLevel level, int index, int sessionsThisWeek,
@@ -156,8 +160,8 @@ internal sealed class RunningPlanGenerator
         return decimal.Max(0.5m, decimal.Round(distance, 2, MidpointRounding.ToZero));
     }
 
-    private static (int Minimum, int Maximum) PaceFor(RunningSessionKind kind, RunningLevel level,
-        decimal thirtyMinuteDistanceKm)
+    internal static (int Minimum, int Maximum) PaceFor(RunningSessionKind kind, RunningLevel level,
+        decimal thirtyMinuteDistanceKm, int phaseAdjustment = 0)
     {
         var basePace = (int)decimal.Round(1_800m / thirtyMinuteDistanceKm, 0, MidpointRounding.AwayFromZero);
         var levelAdjustment = level switch
@@ -175,8 +179,8 @@ internal sealed class RunningPlanGenerator
             RunningSessionKind.Intervals => (-40, -20),
             _ => (25, 70)
         };
-        var minimum = ClampPace(basePace + minimumOffset + levelAdjustment);
-        var maximum = ClampPace(basePace + maximumOffset + levelAdjustment);
+        var minimum = ClampPace(basePace + minimumOffset + levelAdjustment + phaseAdjustment);
+        var maximum = ClampPace(basePace + maximumOffset + levelAdjustment + phaseAdjustment);
         return minimum <= maximum ? (minimum, maximum) : (maximum, minimum);
     }
 

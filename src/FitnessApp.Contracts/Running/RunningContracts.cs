@@ -14,7 +14,8 @@ public enum RunningSessionKind
     Easy,
     Tempo,
     Intervals,
-    LongRun
+    LongRun,
+    Goal
 }
 
 public enum RunningSessionState
@@ -30,6 +31,15 @@ public class RunningPlanRequest
     public decimal ThirtyMinuteDistanceKm { get; set; }
     public decimal TargetDistanceKm { get; set; }
     public DateOnly TargetDate { get; set; }
+    public decimal? RecentWeeklyDistanceKm { get; set; }
+    public decimal? RecentLongestRunKm { get; set; }
+    public bool? TrainingBaseUncertain { get; set; }
+    public decimal? RecentResultDistanceKm { get; set; }
+    public int? RecentResultDurationSeconds { get; set; }
+    public int? GoalDurationSeconds { get; set; }
+    public DayOfWeek? PreferredEasyDay { get; set; }
+    public DayOfWeek? PreferredLongDay { get; set; }
+    public DayOfWeek? PreferredQualityDay { get; set; }
     public int WeeklyFrequency { get; set; }
     public List<DayOfWeek>? SelectedDays { get; set; } = [];
 }
@@ -39,6 +49,9 @@ public sealed class ReplaceRunningPlanRequest : RunningPlanRequest
     public Guid Version { get; set; }
     public bool ReplaceActivePlan { get; set; }
 }
+
+public sealed record RunningPlanAssessmentResponse(bool IsFeasible, DateOnly EarliestTargetDate, bool RequiresStagedGoal,
+    string Message, int? MinimumWeeklyFrequency = null);
 
 public sealed class UpdateRunningPlanScheduleRequest
 {
@@ -114,7 +127,17 @@ public sealed record RunningPlanResponse(
     DateOnly TargetDate,
     int WeeklyFrequency,
     IReadOnlyList<DayOfWeek> SelectedDays,
-    IReadOnlyList<RunningSessionResponse> Sessions);
+    IReadOnlyList<RunningSessionResponse> Sessions,
+    decimal? RecentWeeklyDistanceKm = null,
+    decimal? RecentLongestRunKm = null,
+    bool? TrainingBaseUncertain = null,
+    decimal? RecentResultDistanceKm = null,
+    int? RecentResultDurationSeconds = null,
+    int? GoalDurationSeconds = null,
+    DayOfWeek? PreferredEasyDay = null,
+    DayOfWeek? PreferredLongDay = null,
+    DayOfWeek? PreferredQualityDay = null,
+    bool UsesPeriodization = false);
 
 public sealed record RunningOverviewResponse(
     RunningPlanResponse? ActivePlan,

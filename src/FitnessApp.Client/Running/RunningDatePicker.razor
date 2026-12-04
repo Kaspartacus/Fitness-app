@@ -1,4 +1,3 @@
-@using System.Globalization
 @using FitnessApp.Client.Layout
 @namespace FitnessApp.Client.Running
 @inject IJSRuntime JavaScript
@@ -82,7 +81,6 @@
 </ModalDialog>
 
 @code {
-    private static readonly CultureInfo DanishCulture = CultureInfo.GetCultureInfo("da-DK");
     private static readonly string[] WeekdayNames = ["Man", "Tir", "Ons", "Tor", "Fre", "Lør", "Søn"];
     private readonly string generatedId = $"running-date-picker-{Guid.NewGuid():N}";
     private readonly Dictionary<DateOnly, ElementReference> dayButtons = [];
@@ -118,9 +116,9 @@
     private string TriggerAriaLabel => string.IsNullOrWhiteSpace(TriggerText) ? Label : $"{Label}: {TriggerText}";
     private DateOnly Today => RunningPresentation.CopenhagenToday;
     private string DisplayValue => Value is { } value
-        ? value.ToString("d. MMMM yyyy", DanishCulture)
+        ? RunningPresentation.DayMonthYear(value)
         : Placeholder;
-    private string MonthName => displayedMonth.ToString("MMMM yyyy", DanishCulture);
+    private string MonthName => RunningPresentation.Month(displayedMonth);
     private bool IsControlled => IsOpenChanged.HasDelegate;
     private bool IsDialogOpen => IsControlled ? IsOpen : isOpen;
 
@@ -367,5 +365,5 @@
         !isCurrentMonth ? "is-outside-month" : null
     }.Where(className => className is not null));
 
-    private static string DayAriaLabel(DateOnly value) => value.ToString("dddd d. MMMM yyyy", DanishCulture);
+    private static string DayAriaLabel(DateOnly value) => $"{RunningPresentation.Weekday(value.DayOfWeek)} {RunningPresentation.DayMonthYear(value)}";
 }

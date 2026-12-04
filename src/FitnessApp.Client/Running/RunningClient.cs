@@ -35,10 +35,18 @@ public sealed class RunningClient(IHttpClientFactory httpClientFactory)
         CancellationToken cancellationToken = default) =>
         SendAsync<RunningPlanResponse>(HttpMethod.Get, $"api/running/plans/{planId}", cancellationToken: cancellationToken);
 
+    public Task<RunningClientResult<object>> DeletePlanAsync(Guid planId, Guid version,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<object>(HttpMethod.Delete, $"api/running/plans/{planId}?version={version}", cancellationToken: cancellationToken);
+
     public Task<RunningClientResult<RunningPlanResponse>> CreatePlanAsync(
         RunningPlanRequest request,
         CancellationToken cancellationToken = default) =>
         SendAsync<RunningPlanResponse>(HttpMethod.Post, "api/running/plans", request, cancellationToken);
+
+    public Task<RunningClientResult<RunningPlanAssessmentResponse>> AssessPlanAsync(
+        RunningPlanRequest request, CancellationToken cancellationToken = default) =>
+        SendAsync<RunningPlanAssessmentResponse>(HttpMethod.Post, "api/running/plans/assessment", request, cancellationToken);
 
     public Task<RunningClientResult<RunningPlanResponse>> ReplacePlanAsync(
         Guid activePlanId,

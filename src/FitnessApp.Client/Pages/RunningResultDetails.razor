@@ -29,7 +29,7 @@
             {
                 <section class="running-result-panel" aria-label="Planlagt løb">
                     <p class="strength-overline">Planlagt</p>
-                    <h2>@KindName(session.Kind)</h2>
+                    <h2>@RunningPresentation.KindName(session.Kind)</h2>
                     <div class="running-result-values"><div><span>Distance</span><strong>@RunningPresentation.Distance(session.PlannedDistanceKm)</strong></div><div><span>Måltempo</span><strong>@RunningPresentation.PaceRange(session.PaceMinSecondsPerKm, session.PaceMaxSecondsPerKm)</strong></div></div>
                 </section>
             }
@@ -107,13 +107,6 @@
         isLoading = false;
     }
 
-    private static string KindName(RunningSessionKind kind) => kind switch
-    {
-        RunningSessionKind.Easy => "Rolig tur",
-        RunningSessionKind.Tempo => "Tempotur",
-        RunningSessionKind.Intervals => "Intervaller",
-        _ => "Lang tur"
-    };
 
     private string WithCalendarState(string path) => CalendarRoute.TryParseState(RequestedMonth, RequestedDate,
         out var month, out var selectedDate)

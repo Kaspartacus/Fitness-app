@@ -8,7 +8,19 @@ public sealed record RunningPlanInput(
     decimal TargetDistanceKm,
     DateOnly TargetDate,
     int WeeklyFrequency,
-    IReadOnlyList<DayOfWeek>? SelectedDays);
+    IReadOnlyList<DayOfWeek>? SelectedDays,
+    decimal? RecentWeeklyDistanceKm = null,
+    decimal? RecentLongestRunKm = null,
+    bool? TrainingBaseUncertain = null,
+    decimal? RecentResultDistanceKm = null,
+    int? RecentResultDurationSeconds = null,
+    int? GoalDurationSeconds = null,
+    DayOfWeek? PreferredEasyDay = null,
+    DayOfWeek? PreferredLongDay = null,
+    DayOfWeek? PreferredQualityDay = null);
+
+public sealed record RunningPlanAssessment(bool IsFeasible, DateOnly EarliestTargetDate, bool RequiresStagedGoal,
+    bool NeedsPaceInput, int? MinimumWeeklyFrequency = null, bool NoSupportedPreparation = false);
 
 public sealed record RunningPlanReplacementInput(
     Guid Version,
@@ -57,7 +69,8 @@ public enum RunningStatus
     Invalid,
     Infeasible,
     Conflict,
-    ReplacementRequired
+    ReplacementRequired,
+    SessionInProgress
 }
 
 public sealed record RunningResultData(
@@ -98,14 +111,25 @@ public sealed record RunningPlanData(
     DateOnly TargetDate,
     int WeeklyFrequency,
     IReadOnlyList<DayOfWeek> SelectedDays,
-    IReadOnlyList<RunningSessionData> Sessions);
+    IReadOnlyList<RunningSessionData> Sessions,
+    decimal? RecentWeeklyDistanceKm = null,
+    decimal? RecentLongestRunKm = null,
+    bool? TrainingBaseUncertain = null,
+    decimal? RecentResultDistanceKm = null,
+    int? RecentResultDurationSeconds = null,
+    int? GoalDurationSeconds = null,
+    DayOfWeek? PreferredEasyDay = null,
+    DayOfWeek? PreferredLongDay = null,
+    DayOfWeek? PreferredQualityDay = null,
+    bool UsesPeriodization = false);
 
 public sealed record RunningOverviewData(
     RunningPlanData? ActivePlan,
     IReadOnlyList<RunningSessionData> UpcomingSessions,
     IReadOnlyList<RunningResultData> Results);
 
-public sealed record RunningPlanResult(RunningStatus Status, RunningPlanData? Plan = null);
+public sealed record RunningPlanResult(RunningStatus Status, RunningPlanData? Plan = null,
+    RunningPlanAssessment? Assessment = null);
 public sealed record RunningResultOperationResult(RunningStatus Status, RunningResultData? Result = null);
 public sealed record RunningSessionResult(RunningStatus Status, RunningSessionData? Session = null);
 public sealed record RunningSessionListResult(RunningStatus Status, IReadOnlyList<RunningSessionData> Sessions);
@@ -114,9 +138,11 @@ public interface IRunningService
 {
     Task<RunningOverviewData> GetOverviewAsync(string userId, CancellationToken cancellationToken);
     Task<RunningPlanData?> GetPlanAsync(string userId, Guid planId, CancellationToken cancellationToken);
+    RunningPlanAssessment? AssessPlan(string userId, RunningPlanInput input);
     Task<RunningPlanResult> CreatePlanAsync(string userId, RunningPlanInput input, CancellationToken cancellationToken);
     Task<RunningPlanResult> ReplacePlanAsync(string userId, Guid activePlanId, RunningPlanReplacementInput input,
         CancellationToken cancellationToken);
+    Task<RunningStatus> DeletePlanAsync(string userId, Guid planId, Guid version, CancellationToken cancellationToken);
     Task<RunningPlanResult> UpdatePlanScheduleAsync(string userId, Guid planId, UpdateRunningPlanScheduleInput input,
         CancellationToken cancellationToken);
     Task<RunningSessionListResult> ListSessionsAsync(string userId, DateOnly from, DateOnly to,
