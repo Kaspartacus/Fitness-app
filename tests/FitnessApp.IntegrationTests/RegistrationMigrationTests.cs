@@ -39,6 +39,7 @@ public sealed class RegistrationMigrationTests
     private const string StrengthExerciseCatalogMigration = "20261127060716_AddStrengthExerciseCatalog";
     private const string ExpandStrengthExerciseCatalogMigration = "20261128110000_ExpandStrengthExerciseCatalog";
     private const string StrengthExercisePhotosMigration = "20261128232522_AddStrengthExercisePhotos";
+    private const string CompletedStrengthExerciseNoteMigration = "20261202195830_AddCompletedStrengthExerciseNote";
     private const string RunningPlanGoalProfileMigration = "20261202220609_AddRunningPlanGoalProfile";
     private const string RunningPlanWeekPreferencesMigration = "20261203094920_AddRunningPlanWeekPreferences";
 
@@ -57,7 +58,7 @@ public sealed class RegistrationMigrationTests
             var createdAt = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
 
             await using var db = CreateContext(databasePath);
-            await db.GetService<IMigrator>().MigrateAsync(StrengthExercisePhotosMigration);
+            await db.GetService<IMigrator>().MigrateAsync(CompletedStrengthExerciseNoteMigration);
             db.Users.Add(new ApplicationUser { Id = userId, UserName = "synthetic-runner@example.test" });
             await db.SaveChangesAsync();
             await db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -103,7 +104,7 @@ public sealed class RegistrationMigrationTests
             oldPlan.GoalDurationSeconds = 3000;
             await db.SaveChangesAsync();
             var failure = await Assert.ThrowsAsync<SqliteException>(
-                () => db.GetService<IMigrator>().MigrateAsync(StrengthExercisePhotosMigration));
+                () => db.GetService<IMigrator>().MigrateAsync(CompletedStrengthExerciseNoteMigration));
             Assert.Contains("NoRunningPlanGoalProfiles", failure.Message);
             Assert.Contains(RunningPlanGoalProfileMigration, await db.Database.GetAppliedMigrationsAsync());
             Assert.Equal(3000, await db.RunningPlans.Select(plan => plan.GoalDurationSeconds).SingleAsync());
@@ -175,7 +176,7 @@ public sealed class RegistrationMigrationTests
                     NutritionFoodAdditionReceiptsMigration, NutritionRecipeAdditionReceiptsMigration,
                     NutritionRecipeCreationReceiptsMigration, ScheduledNotificationsMigration, PersistentSessionsMigration, ThemePreferenceMigration, PrivateDiaryMigration,
                     StrengthExerciseCatalogMigration, ExpandStrengthExerciseCatalogMigration, StrengthExercisePhotosMigration,
-                    RunningPlanGoalProfileMigration, RunningPlanWeekPreferencesMigration],
+                    CompletedStrengthExerciseNoteMigration, RunningPlanGoalProfileMigration, RunningPlanWeekPreferencesMigration],
                 await dbContext.Database.GetAppliedMigrationsAsync());
             var columns = await ReadUserColumnsAsync(databasePath);
             Assert.Contains("RegisteredAt", columns);
@@ -201,6 +202,7 @@ public sealed class RegistrationMigrationTests
             Assert.Contains("IsCompleted", await ReadColumnsAsync(databasePath, "CompletedWorkoutExercises"));
             Assert.Contains("CatalogExerciseId", await ReadColumnsAsync(databasePath, "CompletedWorkoutExercises"));
             Assert.Contains("DurationSeconds", await ReadColumnsAsync(databasePath, "CompletedWorkoutExercises"));
+            Assert.Contains("Note", await ReadColumnsAsync(databasePath, "CompletedWorkoutExercises"));
             Assert.Equal(255, await dbContext.StrengthCatalog.CountAsync());
             Assert.Contains("CompletionId", await ReadColumnsAsync(databasePath, "CompletedWorkouts"));
             Assert.Contains("ScheduledOccurrenceDate", await ReadColumnsAsync(databasePath, "CompletedWorkouts"));

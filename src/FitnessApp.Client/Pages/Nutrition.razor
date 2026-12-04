@@ -50,7 +50,7 @@
         </section>
         <section class="nutrition-macros" aria-label="Makronæringsstoffer">
             @Macro("Protein", day.Totals.Protein, day.Target?.Protein, "protein")
-            @Macro("Kulhydrat", day.Totals.Carbohydrate, day.Target?.Carbohydrate, "carbohydrate")
+            @Macro("Kulhydrater", day.Totals.Carbohydrate, day.Target?.Carbohydrate, "carbohydrate")
             @Macro("Fedt", day.Totals.Fat, day.Target?.Fat, "fat")
             @Macro("Sukker", day.Totals.Sugar, day.Target?.Sugar, "sugar")
         </section>
@@ -59,7 +59,7 @@
             var open = openSlot == meal.Slot;
             <section class="nutrition-meal @(open ? "is-open" : null)">
                 <button class="nutrition-meal-toggle" type="button" @onclick="() => Toggle(meal.Slot)" aria-expanded="@open">
-                    <span><strong>@meal.Name</strong><small>@Number(MealEnergy(meal)) kcal</small></span><span aria-hidden="true">@(open ? "⌃" : "›")</span>
+                    <span><strong>@meal.Name</strong><small>@NutrientAmount(MealEnergy(meal), "kcal")</small></span><span aria-hidden="true">@(open ? "⌃" : "›")</span>
                 </button>
                 @if (open)
                 {
@@ -67,9 +67,17 @@
                         @if (meal.Entries.Count == 0) { <p class="strength-muted-copy">Ingen mad registreret endnu.</p> }
                         @foreach (var entry in meal.Entries)
                         {
-                            <article class="nutrition-entry">
-                                <div><strong>@entry.Name</strong><small>@Number(entry.Grams) g · @Number(entry.EnergyKcal) kcal</small></div>
-                                <div class="nutrition-entry-actions"><button type="button" disabled="@busy" @onclick="() => AdjustAsync(entry, -10)" aria-label="Reducer @entry.Name">−</button><span>@Number(entry.Grams)</span><button type="button" disabled="@busy" @onclick="() => AdjustAsync(entry, 10)" aria-label="Forøg @entry.Name">+</button><button class="nutrition-delete" type="button" disabled="@busy" @onclick="() => AskDelete(entry)" aria-label="Slet @entry.Name">×</button></div>
+                            <article class="nutrition-entry" aria-label="@entry.Name">
+                                <div class="nutrition-entry-heading">
+                                    <strong>@entry.Name</strong>
+                                    <div class="nutrition-entry-actions">
+                                        <button type="button" disabled="@busy" @onclick="() => AdjustAsync(entry, -10)" aria-label="Reducer @entry.Name">−</button>
+                                        <span>@Number(entry.Grams) g</span>
+                                        <button type="button" disabled="@busy" @onclick="() => AdjustAsync(entry, 10)" aria-label="Forøg @entry.Name">+</button>
+                                        <button class="nutrition-delete" type="button" disabled="@busy" @onclick="() => AskDelete(entry)" aria-label="Slet @entry.Name">×</button>
+                                    </div>
+                                </div>
+                                @IngredientNutrients(entry.EnergyKcal, entry.Protein, entry.Carbohydrate, entry.Fat, entry.Sugar)
                             </article>
                         }
                         <div class="nutrition-meal-actions"><button class="strength-secondary-button" type="button" @onclick="() => OpenFood(meal.Slot)">＋ Tilføj mad</button><button class="strength-secondary-button" type="button" @onclick="() => OpenRecipes(meal.Slot)">＋ Tilføj måltid</button><button class="strength-text-action" type="button" @onclick="() => OpenSaveRecipe(meal.Slot)" disabled="@(meal.Entries.Count == 0 || busy)">Gem som måltid</button></div>
@@ -83,7 +91,7 @@
 
 <StrengthBottomNavigation Active="nutrition" />
 
-<ModalDialog IsOpen="@foodDialog" Title="Tilføj mad" Description="Søg i DTU Frida-kataloget eller opret din egen madvare. Værdier er pr. 100 g." DismissOnBackdrop="@(!busy)" DismissOnEscape="@(!busy)" ShowCloseButton="@(!busy)" OnDismiss="CloseFood">
+<ModalDialog IsOpen="@foodDialog" Title="Tilføj mad" Description="@(selectedFood is null && !creatingCustomFood ? "Søg i DTU Frida-kataloget eller opret din egen madvare." : null)" DismissOnBackdrop="@(!busy)" DismissOnEscape="@(!busy)" ShowCloseButton="@(!busy)" OnDismiss="CloseFood">
     @if (selectedFood is null && !creatingCustomFood)
     {
         <div class="nutrition-search-field">
@@ -118,7 +126,24 @@
     {
         var food = selectedFood!;
         @if (searchError is not null) { <p class="strength-error" role="alert">@searchError</p> }
-        <div class="nutrition-food-detail"><p class="strength-overline">NÆRINGSINDHOLD PR. 100 G</p><h3>@food.Name</h3><dl><div><dt>Kalorier</dt><dd>@Number(food.EnergyKcalPer100g) kcal</dd></div><div><dt>Protein</dt><dd>@Number(food.ProteinPer100g) g</dd></div><div><dt>Kulhydrat</dt><dd>@Number(food.CarbohydratePer100g) g</dd></div><div><dt>Fedt</dt><dd>@Number(food.FatPer100g) g</dd></div><div><dt>Sukker</dt><dd>@Number(food.SugarPer100g) g</dd></div></dl><label for="nutrition-grams">MÆNGDE</label><div class="nutrition-grams"><input id="nutrition-grams" type="text" inputmode="decimal" value="@SettingsDecimalInput.Format(grams)" @oninput="GramsChanged" /><span>g</span></div>@if (!gramsValid) { <p class="strength-field-error" role="alert">Angiv en mængde mellem 0,1 og 10.000 g.</p> }<p class="nutrition-calculated">Beregnet <strong>@Number(CalculatedEnergy) kcal</strong></p></div>
+        <div class="nutrition-food-detail">
+            <h3>@food.Name</h3>
+            <label for="nutrition-grams">Mængde</label>
+            <div class="nutrition-grams">
+                <input id="nutrition-grams" type="text" inputmode="decimal" value="@SettingsDecimalInput.Format(grams)" @oninput="GramsChanged" />
+                <span>g</span>
+            </div>
+            @if (gramsValid)
+            {
+                <p class="nutrition-quantity-title">Næringsindhold for @Number(grams) g</p>
+                @IngredientNutrients(ScaleForAmount(food.EnergyKcalPer100g), ScaleForAmount(food.ProteinPer100g),
+                    ScaleForAmount(food.CarbohydratePer100g), ScaleForAmount(food.FatPer100g), ScaleForAmount(food.SugarPer100g))
+            }
+            else
+            {
+                <p class="strength-field-error" role="alert">Angiv en mængde mellem 0,1 og 10.000 g.</p>
+            }
+        </div>
         <div class="app-modal-actions"><button class="strength-secondary-button" @onclick="BackToFoodSearch" disabled="@busy">Tilbage</button><button class="strength-primary-button" @onclick="AddFoodAsync" disabled="@(busy || !gramsValid)">@(busy ? "Tilføjer …" : $"Tilføj til {SlotName(openSlot)}")</button></div>
     }
 </ModalDialog>
@@ -168,7 +193,7 @@
 </ModalDialog>
 
 @code {
-    private static readonly CultureInfo Danish = CultureInfo.GetCultureInfo("da-DK");
+    private static readonly NumberFormatInfo DanishNumbers = new() { NumberDecimalSeparator = "," };
     private NutritionDayResponse? day;
     private DateOnly SelectedDate = RunningPresentation.CopenhagenToday;
     private NutritionMealSlot openSlot = NutritionMealSlot.Breakfast;
@@ -620,16 +645,36 @@
         return meal.Entries.Any(entry => entry.EnergyKcal is null) ? null : meal.Entries.Sum(entry => entry.EnergyKcal!.Value);
     }
 
-    private decimal? CalculatedEnergy => selectedFood?.EnergyKcalPer100g is null ? null : selectedFood.EnergyKcalPer100g * grams / 100m;
+    private decimal? ScaleForAmount(decimal? valuePer100g) => valuePer100g * grams / 100m;
+
+    private static RenderFragment IngredientNutrients(decimal? energy, decimal? protein, decimal? carbohydrate,
+        decimal? fat, decimal? sugar) => @<dl class="nutrition-ingredient-nutrients" aria-label="Næringsindhold">
+        <div><dt><abbr title="Kalorier">kcal</abbr></dt><dd>@NutrientAmount(energy)</dd></div>
+        <div><dt><abbr title="Protein">Prot.</abbr></dt><dd>@NutrientAmount(protein)</dd></div>
+        <div><dt><abbr title="Kulhydrater">Kulh.</abbr></dt><dd>@NutrientAmount(carbohydrate)</dd></div>
+        <div><dt>Fedt</dt><dd>@NutrientAmount(fat)</dd></div>
+        <div><dt>Sukker</dt><dd>@NutrientAmount(sugar)</dd></div>
+    </dl>;
+
+    private static string NutrientAmount(decimal? value, string? unit = null)
+    {
+        if (value is null)
+        {
+            return "Ukendt";
+        }
+
+        var amount = Number(value);
+        return unit is null ? amount : $"{amount} {unit}";
+    }
     private decimal? RemainingCalories => day?.Target?.EnergyKcal is null || day.Totals.EnergyKcal is null ? null : day.Target.EnergyKcal - day.Totals.EnergyKcal;
-    private static string Number(decimal? value) => value is null ? "—" : Math.Round(value.Value, 1, MidpointRounding.AwayFromZero).ToString("0.#", Danish);
+    private static string Number(decimal? value) => value is null ? "—" : Math.Round(value.Value, 1, MidpointRounding.AwayFromZero).ToString("0.#", DanishNumbers);
     private static string SlotName(NutritionMealSlot slot) => slot switch { NutritionMealSlot.Breakfast => "morgenmad", NutritionMealSlot.MorningSnack => "formiddagssnack", NutritionMealSlot.Lunch => "frokost", NutritionMealSlot.AfternoonSnack => "eftermiddagssnack", NutritionMealSlot.Dinner => "aftensmad", _ => "aftenssnack" };
     private RenderFragment Macro(string name, decimal? actual, decimal? goal, string css)
     {
         var progress = ProgressPercent(actual, goal);
         return @<div class="nutrition-macro @css">
             <span>@name</span>
-            <strong>@Number(actual) / @Number(goal) g</strong>
+            <strong>@NutrientAmount(actual, "g")@(goal is { } target ? $" af {NutrientAmount(target, "g")}" : "")</strong>
             <div class="nutrition-macro-track" role="@(progress is null ? null : "progressbar")" aria-label="@(progress is null ? null : name)" aria-valuemin="@(progress is null ? null : "0")" aria-valuemax="@(progress is null ? null : Invariant(goal))" aria-valuenow="@(progress is null ? null : Invariant(Math.Min(actual!.Value, goal!.Value)))" aria-valuetext="@(progress is null ? null : $"{Number(actual)} af {Number(goal)} g")">
                 @if (progress is { } value)
                 {

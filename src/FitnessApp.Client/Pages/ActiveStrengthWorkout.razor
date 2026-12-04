@@ -32,10 +32,6 @@
                         <StrengthExerciseImage Name="@log.Name" ProgramId="ProgramId" ExerciseId="log.ProgramExerciseId"
                                                CatalogExerciseId="@log.CatalogExerciseId" HasPhoto="log.HasPhoto" />
                     </div>
-                    @if (!string.IsNullOrWhiteSpace(log.Note))
-                    {
-                        <p class="strength-active-note">@log.Note</p>
-                    }
                     <div class="strength-stepper-grid">
                         @if (log.DurationSeconds is { } duration)
                         {
@@ -66,6 +62,16 @@
                             <div class="strength-stepper"><span>Gentagelser</span><div><button type="button" @onclick="() => ChangeReps(log, -1)">−</button><strong>@log.Repetitions</strong><button type="button" @onclick="() => ChangeReps(log, 1)">+</button></div></div>
                         }
                     </div>
+                    <button class="strength-active-comment" type="button" aria-haspopup="dialog" @onclick="() => OpenComment(log)">
+                        @if (string.IsNullOrWhiteSpace(log.Note))
+                        {
+                            <span class="strength-active-comment-prompt"><span aria-hidden="true">+</span> Tilføj kommentar</span>
+                        }
+                        else
+                        {
+                            <span class="strength-active-comment-text">@log.Note</span>
+                        }
+                    </button>
                 </article>
             }
         </div>
@@ -74,6 +80,17 @@
             <button class="strength-primary-button" @onclick="() => confirmFinish = true" disabled="@(busy || HasInvalidWeight)">Gem og afslut træning</button>
         </footer>
     }
+    <ModalDialog IsOpen="@(commentExercise is not null)" Title="@($"Kommentar til {commentExercise?.Name}")"
+                 Description="Gælder kun denne træning." InitialFocusSelector="#active-comment-text" OnDismiss="CloseComment">
+        <label class="strength-input-label">
+            Kommentar
+            <textarea id="active-comment-text" class="strength-textarea" rows="4" maxlength="@MaxNoteLength"
+                      @bind="commentDraft" @bind:event="oninput"></textarea>
+        </label>
+        <div class="app-modal-actions">
+            <button class="strength-primary-button" type="button" @onclick="SaveComment">Gem kommentar</button>
+        </div>
+    </ModalDialog>
     <ModalDialog IsOpen="@confirmFinish" Title="Afslut træning?" Description="Din gennemførte træning gemmes, så den kan bruges som seneste præstation næste gang." InitialFocusSelector="[data-modal-cancel]" DismissOnBackdrop="@(!busy)" DismissOnEscape="@(!busy)" ShowCloseButton="@(!busy)" OnDismiss="CloseFinish">
         <div class="app-modal-actions">
             <button class="strength-quiet-button" type="button" data-modal-cancel @onclick="CloseFinish" disabled="@busy">Bliv i træning</button>
@@ -97,6 +114,8 @@
     [SupplyParameterFromQuery(Name = "dato")] public string? RequestedDate { get; set; }
     private PlannedWorkoutResponse? workout;
     private List<WorkoutLog> logs = [];
+    private WorkoutLog? commentExercise;
+    private string? commentDraft;
     private bool loading;
     private bool busy;
     private bool confirmFinish;
@@ -109,6 +128,7 @@
     private DateTime startedAt;
     private Timer? timer;
     private static readonly NumberFormatInfo WeightNumberFormat = new() { NumberDecimalSeparator = "," };
+    private const int MaxNoteLength = 250;
     private const string WeightValidationMessage = "Indtast en vægt fra 0 til 1.000 kg med højst to decimaler.";
     private bool HasInvalidWeight => logs.Any(log => log.RejectedWeight is not null);
 
@@ -129,6 +149,7 @@
 
     private async Task LoadAsync()
     {
+        CloseComment();
         loading = true; error = null; saveError = null;
         var result = await Programs.GetWorkoutAsync(ProgramId, WorkoutId);
         loading = false; workout = result.Value; error = result.Error;
@@ -138,6 +159,28 @@
             completionId = Guid.NewGuid();
             hasActiveDraft = true;
         }
+    }
+
+    private void OpenComment(WorkoutLog exercise)
+    {
+        commentExercise = exercise;
+        commentDraft = exercise.Note;
+    }
+
+    private void SaveComment()
+    {
+        if (commentExercise is { } exercise)
+        {
+            exercise.Note = commentDraft?.Trim();
+        }
+
+        CloseComment();
+    }
+
+    private void CloseComment()
+    {
+        commentExercise = null;
+        commentDraft = null;
     }
 
     private async Task CompleteAsync()
@@ -163,7 +206,7 @@
             {
                 ProgramExerciseId = log.ProgramExerciseId, Name = log.Name, Weight = log.Weight,
                 Sets = log.Sets, Repetitions = log.Repetitions, IsCompleted = log.IsCompleted,
-                DurationSeconds = log.DurationSeconds
+                DurationSeconds = log.DurationSeconds, Note = log.Note
             }).ToList()
         };
         var result = await Programs.CompleteWorkoutAsync(ProgramId, WorkoutId, request);
@@ -254,7 +297,7 @@
         public string? CatalogExerciseId { get; } = exercise.CatalogExerciseId;
         public bool HasPhoto { get; } = exercise.HasPhoto;
         public string Name { get; } = exercise.Name;
-        public string? Note { get; } = exercise.Note;
+        public string? Note { get; set; } = exercise.Note;
         public decimal PlannedWeight { get; } = exercise.Weight;
         public int PlannedSets { get; } = exercise.Sets;
         public int PlannedRepetitions { get; } = exercise.Repetitions;

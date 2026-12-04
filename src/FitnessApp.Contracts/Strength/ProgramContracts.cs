@@ -68,6 +68,7 @@ public sealed class CompletedExerciseRequest
     public int Repetitions { get; set; }
     public bool IsCompleted { get; set; }
     public int? DurationSeconds { get; set; }
+    public string? Note { get; set; }
 }
 
 public sealed record CompletedWorkoutExerciseResponse(string Name, decimal Weight, int Sets, int Repetitions,
@@ -75,6 +76,7 @@ public sealed record CompletedWorkoutExerciseResponse(string Name, decimal Weigh
 {
     public string? CatalogExerciseId { get; init; }
     public int? DurationSeconds { get; init; }
+    public string? Note { get; init; }
 }
 public sealed record CompletedWorkoutResponse(Guid Id, DateOnly Date, string WorkoutName,
     IReadOnlyList<CompletedWorkoutExerciseResponse> Exercises);

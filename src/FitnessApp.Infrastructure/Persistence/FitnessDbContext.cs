@@ -157,6 +157,7 @@ public sealed class FitnessDbContext(DbContextOptions<FitnessDbContext> options)
             entity.HasKey(exercise => exercise.Id);
             entity.Property(exercise => exercise.Name).HasMaxLength(100).IsRequired();
             entity.Property(exercise => exercise.Weight).HasPrecision(7, 2);
+            entity.Property(exercise => exercise.Note).HasMaxLength(StrengthRules.MaxNoteLength);
             entity.Property(exercise => exercise.CatalogExerciseId).HasMaxLength(60);
             entity.HasIndex(exercise => new { exercise.CompletedWorkoutId, exercise.Position }).IsUnique();
         });

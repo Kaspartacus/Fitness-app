@@ -93,7 +93,7 @@ internal static class StrengthProgramEndpoints
             Status(await service.CompleteWorkoutAsync(Owner(user), programId, workoutId,
                 new CompletionInput(request.CompletionId, request.Exercises?.Select(exercise => exercise is null ? null! : new CompletedExerciseInput(
                     exercise.ProgramExerciseId, exercise.Name, exercise.Weight, exercise.Sets, exercise.Repetitions,
-                    exercise.IsCompleted) { DurationSeconds = exercise.DurationSeconds }).ToArray(),
+                    exercise.IsCompleted) { DurationSeconds = exercise.DurationSeconds, Note = exercise.Note }).ToArray(),
                 request.ScheduledOccurrenceDate), ct)));
         group.MapGet("/completions/{completionId:guid}", async Task<Results<Ok<CompletedWorkoutResponse>, NotFound<object>>>
             (Guid completionId, ClaimsPrincipal user, IStrengthProgramService service, CancellationToken ct) =>
@@ -178,6 +178,7 @@ internal static class StrengthProgramEndpoints
             exercise.Weight, exercise.Sets, exercise.Repetitions, exercise.IsCompleted)
         {
             CatalogExerciseId = exercise.CatalogExerciseId,
-            DurationSeconds = exercise.DurationSeconds
+            DurationSeconds = exercise.DurationSeconds,
+            Note = exercise.Note
         }).ToArray());
 }

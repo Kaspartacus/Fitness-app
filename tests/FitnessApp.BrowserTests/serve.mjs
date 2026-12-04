@@ -73,6 +73,23 @@ function seedStrengthProgression() {
   }
 }
 
+function seedNutritionCatalogue() {
+  const db = new DatabaseSync(database);
+  try {
+    db.prepare(`INSERT INTO FridaCatalogueReleases (Id, Version, SourceUrl, Checksum, FoodCount, ImportedAtUtc)
+      VALUES ('frida', 'test', 'test', 'test', 2, '2025-01-01 00:00:00')`).run();
+    const insert = db.prepare(`INSERT INTO FridaFoods
+      (FoodId, DanishName, FoodGroup, SearchName, PublishedNutrientsJson, EnergyKcalPer100g, ProteinPer100g,
+       CarbohydratePer100g, FatPer100g, SugarPer100g)
+      VALUES (?, ?, 'Testfødevarer', ?, '{}', ?, ?, ?, ?, ?)`);
+    insert.run(900001, 'Testgryn', 'testgryn', '122.26', '8.44', '22.28', '1.24', '3.26');
+    insert.run(900002, 'Testfrugt', 'testfrugt', '52', '0', '14', '0.2', null);
+  } finally {
+    db.close();
+  }
+}
+
+
 try {
   await run('dotnet', ['build', project, '--configuration', 'Debug',
     '--disable-build-servers', '-m:1', '-p:BuildInParallel=false'], { cwd: root });
@@ -109,6 +126,7 @@ try {
 
   await run('dotnet', [server, 'bootstrap-admin'], runtime);
   seedStrengthProgression();
+  seedNutritionCatalogue();
   delete runtime.env.BootstrapAdmin__Password;
   await run('dotnet', [server], runtime);
 } catch (error) {
