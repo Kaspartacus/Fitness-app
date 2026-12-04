@@ -21,6 +21,7 @@ public sealed class StrengthProgramTests
     private const string FlatExerciseMigration = "20260910180425_AddExerciseDetails";
     private const string StarterCatalogMigration = "20261127060716_AddStrengthExerciseCatalog";
     private const string ExpandedCatalogMigration = "20261128110000_ExpandStrengthExerciseCatalog";
+    private const string StrengthExercisePhotosMigration = "20261128232522_AddStrengthExercisePhotos";
     private const int ExpandedCatalogSize = 255;
 
     [Fact]
@@ -124,20 +125,15 @@ public sealed class StrengthProgramTests
             prior.CompletedWorkouts.Add(new CompletedWorkout
             {
                 Id = completionId, CompletionId = Guid.NewGuid(), UserId = userId, ProgramId = programId,
-                WorkoutId = workoutId, WorkoutName = "Originalt pas", CompletedAt = DateTime.UtcNow, Exercises =
-                [
-                    new CompletedWorkoutExercise
-                    {
-                        Id = Guid.NewGuid(), CompletedWorkoutId = completionId, ProgramExerciseId = exerciseId,
-                        Name = "Plank", CatalogExerciseId = "plank", DurationSeconds = 37,
-                        Sets = 2, Repetitions = 1, IsCompleted = true
-                    }
-                ]
+                WorkoutId = workoutId, WorkoutName = "Originalt pas", CompletedAt = DateTime.UtcNow
             });
             await prior.SaveChangesAsync();
             await prior.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO ProgramExercises (Id, WorkoutId, Name, Weight, Sets, Repetitions, Note, Position, CatalogExerciseId, DurationSeconds)
                 VALUES ({exerciseId}, {workoutId}, {"Plank"}, {0m}, {2}, {1}, {"Original note"}, {0}, {"plank"}, {45});
+                INSERT INTO CompletedWorkoutExercises (Id, CompletedWorkoutId, ProgramExerciseId, Name, Weight,
+                    Sets, Repetitions, IsCompleted, CatalogExerciseId, DurationSeconds, Position)
+                VALUES ({Guid.NewGuid()}, {completionId}, {exerciseId}, {"Plank"}, {0m}, {2}, {1}, {true}, {"plank"}, {37}, {0});
                 """);
         }
 
@@ -156,6 +152,7 @@ public sealed class StrengthProgramTests
         Assert.Equal("plank", history.CatalogExerciseId);
         Assert.Equal(37, history.DurationSeconds);
         Assert.True(history.IsCompleted);
+        Assert.Null(history.Note);
 
         if (reference is null)
         {
@@ -176,7 +173,7 @@ public sealed class StrengthProgramTests
             }
             await upgraded.SaveChangesAsync();
 
-            // Remove the independent photo migration before exercising the catalog rollback itself.
+            // Remove the later migrations before exercising the catalog rollback itself.
             await upgraded.GetService<IMigrator>().MigrateAsync(ExpandedCatalogMigration);
             var failure = await Assert.ThrowsAsync<SqliteException>(
                 () => upgraded.GetService<IMigrator>().MigrateAsync(StarterCatalogMigration));
@@ -188,7 +185,8 @@ public sealed class StrengthProgramTests
 
         var savedTemplate = await upgraded.ProgramExercises.Where(exercise => exercise.Id == exerciseId)
             .Select(exercise => new { exercise.CatalogExerciseId, exercise.DurationSeconds }).SingleAsync();
-        var savedHistory = await upgraded.CompletedWorkoutExercises.AsNoTracking().SingleAsync(exercise => exercise.CompletedWorkoutId == completionId);
+        var savedHistory = await upgraded.CompletedWorkoutExercises.Where(exercise => exercise.CompletedWorkoutId == completionId)
+            .Select(exercise => new { exercise.CatalogExerciseId, exercise.DurationSeconds }).SingleAsync();
         Assert.Equal(reference == "template" ? "wall-sit" : "plank", savedTemplate.CatalogExerciseId);
         Assert.Equal(reference == "history" ? "wall-sit" : "plank", savedHistory.CatalogExerciseId);
         Assert.Equal(45, savedTemplate.DurationSeconds);
@@ -826,6 +824,80 @@ public sealed class StrengthProgramTests
         var afterSkipped = (await owner.GetFromJsonAsync<PlannedWorkoutResponse>($"{Programs}/{program.Id}/workouts/{legs.Id}"))!;
         Assert.Equal(legs.Exercises[0].Weight, afterSkipped.Exercises[0].PreviousWeight);
         Assert.Equal(legs.Exercises[1].Weight + 2.5m, afterSkipped.Exercises[1].PreviousWeight);
+    }
+
+    [Fact]
+    public async Task WorkoutCommentsArePrivateSnapshotsAndPartOfCompletionRetries()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        using var owner = await Login(factory);
+        using var other = await Login(factory, AuthenticationConstants.AdminRole);
+        var program = await Create(owner);
+        var workout = program.Workouts[0];
+        var workoutPath = $"{Programs}/{program.Id}/workouts/{workout.Id}";
+        var completionPath = $"{workoutPath}/complete";
+        const string editedNote = "To minutters pause\nRolig sidste gentagelse";
+        var addedNote = new string('a', StrengthRules.MaxNoteLength);
+        var request = Completion(workout);
+        var exercises = request.Exercises!;
+        exercises[0].Note = new string('a', StrengthRules.MaxNoteLength + 1);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PostAsJsonAsync(completionPath, request)).StatusCode);
+
+        exercises[0].Note = $"  {editedNote}  ";
+        exercises[1].Note = addedNote;
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PostAsJsonAsync(completionPath, request)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsJsonAsync(completionPath, request)).StatusCode);
+        exercises[0].Note = editedNote;
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsJsonAsync(completionPath, request)).StatusCode);
+        exercises[0].Note = "En anden kommentar";
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync(completionPath, request)).StatusCode);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+        var historyId = await db.CompletedWorkouts.Select(item => item.Id).SingleAsync();
+        var historyPath = $"/api/strength/completions/{historyId}";
+        using var historyResponse = await owner.GetAsync(historyPath);
+        Assert.True(historyResponse.Headers.CacheControl?.NoStore);
+        var history = await historyResponse.Content.ReadFromJsonAsync<CompletedWorkoutResponse>();
+        Assert.NotNull(history);
+        Assert.Equal(editedNote, history.Exercises[0].Note);
+        Assert.Equal(addedNote, history.Exercises[1].Note);
+        Assert.False(history.Exercises[1].IsCompleted);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(historyPath)).StatusCode);
+
+        var nextWorkout = await owner.GetFromJsonAsync<PlannedWorkoutResponse>(workoutPath);
+        Assert.NotNull(nextWorkout);
+        Assert.Equal(workout.Exercises[0].Note, nextWorkout.Exercises[0].Note);
+        Assert.Null(nextWorkout.Exercises[1].Note);
+
+        var another = Completion(workout);
+        another.Exercises![0].Note = "  ";
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsJsonAsync(completionPath, another)).StatusCode);
+        another.Exercises[0].Note = null;
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsJsonAsync(completionPath, another)).StatusCode);
+        var anotherId = await db.CompletedWorkouts.Where(item => item.CompletionId == another.CompletionId)
+            .Select(item => item.Id).SingleAsync();
+        var anotherHistory = await owner.GetFromJsonAsync<CompletedWorkoutResponse>($"/api/strength/completions/{anotherId}");
+        Assert.NotNull(anotherHistory);
+        Assert.All(anotherHistory.Exercises, exercise => Assert.Null(exercise.Note));
+
+        var draft = Draft(program);
+        draft.Workouts![0].Exercises![0].Note = "Ny programkommentar";
+        var updated = await owner.PutAsJsonAsync($"{Programs}/{program.Id}", draft);
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        var updatedProgram = (await updated.Content.ReadFromJsonAsync<ProgramResponse>())!;
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await owner.DeleteAsync($"{Programs}/{program.Id}?version={updatedProgram.Version}")).StatusCode);
+        exercises[0].Note = editedNote;
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsJsonAsync(completionPath, request)).StatusCode);
+        var afterDeletion = await owner.GetFromJsonAsync<CompletedWorkoutResponse>(historyPath);
+        Assert.NotNull(afterDeletion);
+        Assert.Equal(editedNote, afterDeletion.Exercises[0].Note);
+
+        var rollback = await Assert.ThrowsAsync<SqliteException>(
+            () => db.GetService<IMigrator>().MigrateAsync(StrengthExercisePhotosMigration));
+        Assert.Contains("NoCompletedStrengthExerciseNotes", rollback.Message);
     }
 
     [Theory]

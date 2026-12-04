@@ -1165,7 +1165,25 @@ a:focus-visible {
     .strength-stepper-grid:has(.strength-weight-stepper) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .strength-weight-stepper { grid-column: 1 / -1; }
 }
-.strength-app .strength-active-note { margin: 0.6rem 0 0; color: var(--color-label); font-size: 0.82rem; overflow-wrap: anywhere; }
+.strength-app .strength-active-note { margin: 0.6rem 0 0; color: var(--color-label); font-size: 0.82rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.strength-active-comment {
+    display: block;
+    width: 100%;
+    min-height: 2.75rem;
+    margin-top: 0.8rem;
+    padding: 0.55rem 0.7rem;
+    border: 1px solid var(--strength-border);
+    border-radius: 0.55rem;
+    background: transparent;
+    color: var(--color-label);
+    font: inherit;
+    font-size: 0.82rem;
+    text-align: start;
+    cursor: pointer;
+}
+.strength-active-comment:hover { background: var(--strength-control); }
+.strength-active-comment-text { overflow-wrap: anywhere; white-space: pre-wrap; }
+.strength-active-comment-prompt { color: var(--strength-muted); }
 .strength-workout-footer {
     position: sticky;
     z-index: 4;
