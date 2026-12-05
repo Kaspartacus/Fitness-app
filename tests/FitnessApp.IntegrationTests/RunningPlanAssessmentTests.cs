@@ -295,6 +295,8 @@ public sealed class RunningPlanAssessmentTests
     [Theory]
     [InlineData(100, 36, 3, false, 6.25, 40)]
     [InlineData(125, 36, 4, false, 6.25, 40)]
+    [InlineData(null, 36, 4, false, 6.25, 40)]
+    [InlineData(null, 36, 4, true, 6.25, 34)]
     [InlineData(125, 36, 4, false, 5.5, 37)]
     [InlineData(125, 36, 4, false, 4, 34)]
     [InlineData(125, 36, 4, true, 6.25, 34)]
@@ -302,7 +304,7 @@ public sealed class RunningPlanAssessmentTests
     [InlineData(125, 28, 4, false, 6.25, 34)]
     [InlineData(55, 28, 4, false, 6.25, 34)]
     public async Task FiftyKilometerPlanOnlyExtendsLongRunsForAnEstablishedBaseBeforeTaper(
-        int recentWeekly, int recentLongest, int frequency, bool uncertain, double estimatedDistance, int expectedCeiling)
+        int? recentWeekly, int recentLongest, int frequency, bool uncertain, double estimatedDistance, int expectedCeiling)
     {
         var clock = new FixedClock();
         var daysToWednesday = ((int)DayOfWeek.Wednesday - (int)clock.Today.DayOfWeek + 7) % 7;
@@ -324,9 +326,15 @@ public sealed class RunningPlanAssessmentTests
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var plan = (await response.Content.ReadFromJsonAsync<RunningPlanResponse>())!;
         var race = Assert.Single(plan.Sessions, session => session.Kind == RunningSessionKind.Goal);
+        Assert.Equal((decimal?)recentWeekly, plan.RecentWeeklyDistanceKm);
         Assert.Equal(request.TargetDate, race.Date);
         Assert.Equal(50m, race.PlannedDistanceKm);
         var training = plan.Sessions.Where(session => session.Kind != RunningSessionKind.Goal).ToArray();
+        if (recentWeekly is null)
+        {
+            var openingWeek = training.Where(session => session.Date < clock.Today.AddDays(7));
+            Assert.InRange(openingWeek.Sum(session => session.PlannedDistanceKm), 1m, 2m * recentLongest);
+        }
         Assert.All(training, session => Assert.True(session.PlannedDistanceKm <= expectedCeiling));
         var extendedRuns = training.Where(session => session.PlannedDistanceKm > 34m).ToArray();
         if (expectedCeiling == 40)
@@ -684,6 +692,49 @@ public sealed class RunningPlanAssessmentTests
         Assert.True(twiceWeekly.EarliestTargetDate > untimed.EarliestTargetDate);
     }
 
+    [Fact]
+    public async Task FiftyKilometerGoalCanRequireMoreThanOneYearAndStillBeSaved()
+    {
+        var clock = new FixedClock();
+        using var factory = new AuthWebApplicationFactory(timeProvider: clock);
+        await factory.InitializeDatabaseAsync();
+        using var owner = await LoginAsync(factory);
+        var latestDate = clock.Today.AddYears(2);
+        var request = new RunningPlanRequest
+        {
+            Level = RunningLevel.Beginner,
+            ThirtyMinuteDistanceKm = 3.5m,
+            RecentLongestRunKm = 3.5m,
+            TrainingBaseUncertain = false,
+            TargetDistanceKm = 50m,
+            TargetDate = clock.Today.AddYears(1),
+            WeeklyFrequency = 3,
+            SelectedDays = [DayOfWeek.Monday, DayOfWeek.Wednesday, DayOfWeek.Saturday]
+        };
+
+        var assessment = await AssessAsync(owner, request);
+        Assert.False(assessment.IsFeasible);
+        Assert.False(assessment.RequiresStagedGoal);
+        Assert.InRange(assessment.EarliestTargetDate, request.TargetDate.AddDays(1), latestDate);
+        using var tooEarly = await owner.PostAsJsonAsync(Plans, request);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, tooEarly.StatusCode);
+
+        request.TargetDate = latestDate.AddDays(1);
+        using var tooLate = await owner.PostAsJsonAsync(Plans, request);
+        Assert.Equal(HttpStatusCode.BadRequest, tooLate.StatusCode);
+
+        request.TargetDate = latestDate;
+        Assert.True((await AssessAsync(owner, request)).IsFeasible);
+
+        request.TargetDate = assessment.EarliestTargetDate;
+        using var created = await owner.PostAsJsonAsync(Plans, request);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var plan = (await created.Content.ReadFromJsonAsync<RunningPlanResponse>())!;
+        var goal = Assert.Single(plan.Sessions, session => session.Kind == RunningSessionKind.Goal);
+        Assert.Equal(assessment.EarliestTargetDate, goal.Date);
+        Assert.Equal(50m, goal.PlannedDistanceKm);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -701,7 +752,7 @@ public sealed class RunningPlanAssessmentTests
             RecentLongestRunKm = includeRecentBase ? 2m : null,
             TrainingBaseUncertain = includeRecentBase ? false : null,
             TargetDistanceKm = 100m,
-            TargetDate = clock.Today.AddDays(365),
+            TargetDate = clock.Today.AddYears(2),
             WeeklyFrequency = 3,
             SelectedDays = [DayOfWeek.Tuesday, DayOfWeek.Thursday, DayOfWeek.Saturday]
         };

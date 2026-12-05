@@ -1253,10 +1253,9 @@ a:focus-visible {
 .running-choice.is-selected { border-color: var(--color-info-border); background: var(--color-selected-bg); box-shadow: inset 0 0 0 1px var(--color-selected-inset); }
 .running-choice strong { font-size: .92rem; }
 .running-choice small { color: var(--strength-muted); font-size: .76rem; line-height: 1.35; }
-.running-distance-choices, .running-frequency-choices, .running-day-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }
-.running-frequency-choices { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.running-distance-choice, .running-frequency-choice, .running-day-choice { min-height: 2.8rem; border: 1px solid var(--strength-border); border-radius: .7rem; background: var(--strength-surface); color: var(--strength-text); font: inherit; font-weight: 750; cursor: pointer; }
-.running-distance-choice.is-selected, .running-frequency-choice.is-selected, .running-day-choice.is-selected { border-color: var(--color-info-border); background: var(--color-info-bg); color: var(--color-info-text); }
+.running-day-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }
+.running-day-choice { min-height: 2.8rem; border: 1px solid var(--strength-border); border-radius: .7rem; background: var(--strength-surface); color: var(--strength-text); font: inherit; font-weight: 750; cursor: pointer; }
+.running-day-choice.is-selected { border-color: var(--color-info-border); background: var(--color-info-bg); color: var(--color-info-text); }
 .running-day-choices { grid-template-columns: 1fr; }
 .running-day-choice { display: flex; align-items: center; justify-content: space-between; padding-inline: .9rem; text-align: left; }
 .running-day-choice.is-selected::after { content: "✓"; color: var(--color-info-text); }
@@ -1403,11 +1402,6 @@ a:focus-visible {
 
 /* Running refinements: compact selectors and a balanced desktop plan setup. */
 .running-wizard-custom-input { margin-top: 1rem; }
-.running-wizard-uncertain { display: flex; align-items: center; gap: .6rem; min-height: 2.75rem; margin-top: .5rem; }
-.running-wizard-uncertain input { width: 1.1rem; height: 1.1rem; accent-color: var(--color-chart-primary); }
-.running-wizard-optional { margin-top: .75rem; padding: 0 .75rem; border: 1px solid var(--color-input-border); border-radius: .7rem; }
-.running-wizard-optional summary { min-height: 2.75rem; align-content: center; cursor: pointer; }
-.running-wizard-optional[open] { padding-bottom: .75rem; }
 .running-goal-week-button, .running-week-training-total { margin-top: .75rem; }
 .running-week-selector { display: grid; grid-template-columns: 2.65rem minmax(0, 1fr) 2.65rem; gap: .55rem; align-items: stretch; }
 .running-week-navigation { display: grid; min-height: 3.2rem; place-items: center; border: 1px solid var(--strength-border); border-radius: .75rem; background: var(--strength-raised); color: var(--strength-text); font: inherit; font-size: 1.35rem; cursor: pointer; }
@@ -1499,10 +1493,8 @@ a:focus-visible {
     .strength-app.running-wizard { width: min(calc(100% - 3rem), 48rem); }
     .running-wizard-content { width: min(100%, 42rem); margin-inline: auto; }
     .running-wizard-footer { bottom: 0; width: min(100%, 42rem); margin: 1.75rem auto -3rem; padding-inline: 0; }
-    .running-wizard-options, .running-distance-choices, .running-frequency-choices, .running-day-choices { display: flex; flex-wrap: wrap; justify-content: center; }
+    .running-wizard-options, .running-day-choices { display: flex; flex-wrap: wrap; justify-content: center; }
     .running-wizard-options .running-choice { flex: 0 1 calc(50% - .3rem); min-height: 5.4rem; }
-    .running-distance-choices .running-distance-choice { flex: 0 1 calc((100% - 1.2rem) / 3); min-height: 3.25rem; }
-    .running-frequency-choices .running-frequency-choice { flex: 0 1 calc((100% - 1.8rem) / 4); min-height: 3.25rem; }
     .running-day-choices .running-day-choice { flex: 0 1 calc((100% - 1.2rem) / 3); min-height: 3.25rem; }
 }
 

@@ -885,7 +885,7 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
             !RunningRules.IsValidTargetDistance(input.TargetDistanceKm) || input.WeeklyFrequency is < 1 or > 7 ||
             ((!allowMissingDate || input.TargetDate != default) &&
                 (input.TargetDate < today.AddDays(RunningRules.MinPlanLengthDays) ||
-                 input.TargetDate > today.AddDays(RunningRules.MaxPlanLengthDays))) ||
+                 input.TargetDate > today.AddYears(RunningRules.MaxPlanLengthYears))) ||
             !IsValidSelectedDays(input.SelectedDays, input.WeeklyFrequency) ||
             !IsValidPreferences(input))
         {

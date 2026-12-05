@@ -38,10 +38,12 @@ internal static class RunningPlanFeasibility
         var recentWeekly = input.RecentWeeklyDistanceKm ?? 2m * recentLongest;
         var confidence = input.TrainingBaseUncertain is true ? 0.8m : 1m;
         // All other sessions are at most 70% of the longest session's capacity.
-        var weeklyMultiplier = 1m + 0.7m * (input.WeeklyFrequency - 1);
+        var weeklyMultiplier = LongRunWeekMultiplier(input.WeeklyFrequency);
         return decimal.Max(0.5m, decimal.Round(confidence * decimal.Min(recentLongest, recentWeekly / weeklyMultiplier),
             2, MidpointRounding.ToZero));
     }
+
+    public static decimal LongRunWeekMultiplier(int frequency) => 1m + 0.7m * (frequency - 1);
 
     public static RunningPlanAssessment Evaluate(RunningPlanInput input, DateOnly today)
     {
@@ -55,6 +57,7 @@ internal static class RunningPlanFeasibility
         }
 
         // These are product planning margins, independent of a personal performance or medical prediction.
+        var horizon = today.AddYears(RunningRules.MaxPlanLengthYears);
         var growth = ProgressionFactor(input.WeeklyFrequency);
         var buildWeeks = Math.Max(WeeksToReach(openingLong, input.TargetDistanceKm, growth),
             WeeksToReach(recentWeekly, input.TargetDistanceKm, growth));
@@ -69,14 +72,15 @@ internal static class RunningPlanFeasibility
             var fasterBy = 1m - goalSeconds / input.TargetDistanceKm / referencePace;
             if (fasterBy > 0)
             {
-                marginWeeks += fasterBy >= 0.35m ? RunningRules.MaxPlanLengthDays / 7 + 1
+                marginWeeks += fasterBy >= 0.35m ? (horizon.DayNumber - today.DayNumber) / 7 + 1
                     : 2 * (int)decimal.Ceiling(fasterBy / 0.05m);
             }
         }
 
         var earliest = today.AddDays(Math.Max(RunningRules.MinPlanLengthDays, (buildWeeks + marginWeeks) * 7));
-        if (input.TargetDistanceKm >= 80m &&
-            ((input.RecentLongestRunKm ?? input.ThirtyMinuteDistanceKm) <= 3m || recentWeekly < 15m))
+        var requiresStagedBase = input.TargetDistanceKm >= 80m &&
+            ((input.RecentLongestRunKm ?? input.ThirtyMinuteDistanceKm) <= 3m || recentWeekly < 15m);
+        if (requiresStagedBase)
         {
             // The low-base ultra case uses the product's conservative 18-month planning boundary.
             var stagedBoundary = today.AddMonths(18);
@@ -86,16 +90,16 @@ internal static class RunningPlanFeasibility
             }
         }
 
-        var horizon = today.AddDays(RunningRules.MaxPlanLengthDays);
         int? minimumWeeklyFrequency = input.TargetDistanceKm >= 42m && input.WeeklyFrequency < 3 ? 3 : null;
         var noSupportedPreparation = false;
-        if (earliest <= horizon && !minimumWeeklyFrequency.HasValue)
+        if (!requiresStagedBase && earliest <= horizon && !minimumWeeklyFrequency.HasValue)
         {
             earliest = EarliestPreparedDate(input, today, earliest, horizon);
             noSupportedPreparation = earliest > horizon;
         }
 
-        var feasible = !minimumWeeklyFrequency.HasValue && earliest <= horizon && input.TargetDate >= earliest;
+        var feasible = !requiresStagedBase && !minimumWeeklyFrequency.HasValue &&
+            earliest <= horizon && input.TargetDate >= earliest;
         if (feasible && input.TargetDate != earliest && !RunningPlanPeriodization.HasTrainingExposure(input, today))
         {
             // A goal on a different weekday can shift the final build and taper. Validate its exact date as well.
@@ -104,7 +108,7 @@ internal static class RunningPlanFeasibility
             feasible = false;
         }
 
-        return new(feasible, earliest, earliest > horizon, input.GoalDurationSeconds.HasValue && !hasPaceInput,
+        return new(feasible, earliest, requiresStagedBase || earliest > horizon, input.GoalDurationSeconds.HasValue && !hasPaceInput,
             minimumWeeklyFrequency, noSupportedPreparation);
     }
 
