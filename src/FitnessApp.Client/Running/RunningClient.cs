@@ -30,6 +30,11 @@ public sealed class RunningClient(IHttpClientFactory httpClientFactory)
         CancellationToken cancellationToken = default) =>
         SendAsync<RunningOverviewResponse>(HttpMethod.Get, "api/running/overview", cancellationToken: cancellationToken);
 
+    public Task<RunningClientResult<List<RunningProgressionPointResponse>>> GetProgressionAsync(
+        int days, CancellationToken cancellationToken = default) =>
+        SendAsync<List<RunningProgressionPointResponse>>(HttpMethod.Get,
+            $"api/running/progression?days={days}", cancellationToken: cancellationToken);
+
     public Task<RunningClientResult<RunningPlanResponse>> GetPlanAsync(
         Guid planId,
         CancellationToken cancellationToken = default) =>

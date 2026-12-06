@@ -18,6 +18,54 @@ public sealed class RunningPlanAssessmentTests
 {
     private const string Plans = "/api/running/plans";
     private const string Assessment = Plans + "/assessment";
+    private const string Progression = "/api/running/progression";
+
+    [Fact]
+    public async Task RunningProgressionUsesTheOwnersDatedResultsAndKeepsMissingMeasurementsNull()
+    {
+        var clock = new FixedClock();
+        using var factory = new AuthWebApplicationFactory(timeProvider: clock);
+        await factory.InitializeDatabaseAsync();
+        using var owner = await LoginAsync(factory);
+        using var other = await LoginAsync(factory);
+        using var guest = factory.CreateHttpsClient();
+
+        async Task RecordAsync(HttpClient client, int age, decimal distance, int seconds, int? heartRate)
+        {
+            using var response = await client.PostAsJsonAsync("/api/running/results/manual", new ManualRunningResultRequest
+            {
+                CompletionId = Guid.NewGuid(), Date = clock.Today.AddDays(-age), DistanceKm = distance,
+                DurationSeconds = seconds, AverageHeartRate = heartRate, Note = "Synthetic private test note"
+            });
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        }
+
+        await RecordAsync(owner, 30, 10m, 3300, 144);
+        await RecordAsync(owner, 29, 5m, 1500, 138);
+        await RecordAsync(owner, 0, 5m, 1440, null);
+        await RecordAsync(other, 0, 25m, 7200, 150);
+
+        using var denied = await guest.GetAsync($"{Progression}?days=30");
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        using var invalid = await owner.GetAsync($"{Progression}?days=366");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+
+        using var shortPeriod = await owner.GetAsync($"{Progression}?days=30");
+        Assert.True(shortPeriod.Headers.CacheControl?.NoStore);
+        var points = (await shortPeriod.Content.ReadFromJsonAsync<List<RunningProgressionPointResponse>>())!;
+        Assert.Equal(new[]
+        {
+            new RunningProgressionPointResponse(clock.Today.AddDays(-29), 5m, 1500, 138, 300),
+            new RunningProgressionPointResponse(clock.Today, 5m, 1440, null, 288)
+        }, points);
+        Assert.DoesNotContain("Synthetic private test note", await shortPeriod.Content.ReadAsStringAsync());
+
+        var longPeriod = (await owner.GetFromJsonAsync<List<RunningProgressionPointResponse>>($"{Progression}?days=90"))!;
+        Assert.Equal(20m, longPeriod.Sum(run => run.DistanceKm));
+        Assert.Equal(6240, longPeriod.Sum(run => run.DurationSeconds));
+        var otherRuns = (await other.GetFromJsonAsync<List<RunningProgressionPointResponse>>($"{Progression}?days=90"))!;
+        Assert.Equal(25m, Assert.Single(otherRuns).DistanceKm);
+    }
 
     [Fact]
     public async Task DeletingOnlyTheOwnedCurrentPlanPreservesCompletedResultsAndClearsPlannedCalendarEntries()
@@ -82,6 +130,8 @@ public sealed class RunningPlanAssessmentTests
         Assert.Null(overview.ActivePlan);
         Assert.Empty(overview.UpcomingSessions);
         Assert.Equal(result, Assert.Single(overview.Results));
+        var progression = (await owner.GetFromJsonAsync<List<RunningProgressionPointResponse>>($"{Progression}?days=30"))!;
+        Assert.Equal(result.DistanceKm, Assert.Single(progression).DistanceKm);
         using var deletedPlan = await owner.GetAsync($"{Plans}/{plan.Id}");
         using var deletedSession = await owner.GetAsync($"/api/running/sessions/{plannedSession.Id}");
         Assert.Equal(HttpStatusCode.NotFound, deletedPlan.StatusCode);

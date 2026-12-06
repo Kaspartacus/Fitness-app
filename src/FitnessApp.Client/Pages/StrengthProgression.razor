@@ -16,6 +16,8 @@
         <ProfileSettingsLink />
     </header>
 
+    <ProgressionNavigation />
+
     <div class="strength-input-label strength-progression-period">
         <label for="progression-period">Periode</label>
         <select id="progression-period" class="strength-input" @bind="days" @bind:after="LoadAsync" disabled="@loading">
@@ -98,18 +100,18 @@
         <div class="strength-progression-charts">
             @if (selected.IsTimed)
             {
-                <StrengthProgressionChart Title="Længste varighed" Unit="sek." Days="selected.Days"
-                                          Value="day => day.MaxDurationSeconds!.Value"
-                                          RecordText="@Duration(selected.Days.Max(day => day.MaxDurationSeconds!.Value))" />
+                <ProgressionChart Title="Længste varighed" Unit="sek." Points="selected.Days" Date="day => day.Date"
+                                  Value="day => day.MaxDurationSeconds!.Value"
+                                  Summary="@Duration(selected.Days.Max(day => day.MaxDurationSeconds!.Value))" />
             }
             else
             {
-                <StrengthProgressionChart Title="Højeste vægt" Unit="kg" Days="selected.Days"
-                                          Value="day => day.MaxWeight!.Value"
-                                          RecordText="@($"{Number(selected.Days.Max(day => day.MaxWeight!.Value))} kg")" />
-                <StrengthProgressionChart Title="Flest gentagelser pr. sæt" Unit="gent." Days="selected.Days"
-                                          Value="day => day.MaxRepetitions!.Value"
-                                          RecordText="@($"{selected.Days.Max(day => day.MaxRepetitions!.Value)} gent.")" />
+                <ProgressionChart Title="Højeste vægt" Unit="kg" Points="selected.Days" Date="day => day.Date"
+                                  Value="day => day.MaxWeight!.Value"
+                                  Summary="@($"{Number(selected.Days.Max(day => day.MaxWeight!.Value))} kg")" />
+                <ProgressionChart Title="Flest gentagelser pr. sæt" Unit="gent." Points="selected.Days" Date="day => day.Date"
+                                  Value="day => day.MaxRepetitions!.Value"
+                                  Summary="@($"{selected.Days.Max(day => day.MaxRepetitions!.Value)} gent.")" />
             }
         </div>
 

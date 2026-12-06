@@ -15,6 +15,7 @@ internal static class RunningEndpoints
         var group = app.MapGroup("/api/running").RequireAuthorization();
 
         group.MapGet("/overview", GetOverviewAsync);
+        group.MapGet("/progression", GetProgressionAsync);
         group.MapGet("/plans/{planId:guid}", GetPlanAsync);
         group.MapPost("/plans/assessment", AssessPlan);
         group.MapPost("/plans", CreatePlanAsync);
@@ -36,6 +37,19 @@ internal static class RunningEndpoints
         IRunningService service,
         CancellationToken cancellationToken) =>
         Results.Ok(Map(await service.GetOverviewAsync(Owner(user), cancellationToken)));
+
+    private static async Task<IResult> GetProgressionAsync(int days, ClaimsPrincipal user, IRunningService service,
+        CancellationToken cancellationToken)
+    {
+        if (days is not (30 or 90 or 365))
+        {
+            return Validation("days", "Vælg en periode på 30, 90 eller 365 dage.");
+        }
+
+        var points = await service.GetProgressionAsync(Owner(user), days, cancellationToken);
+        return Results.Ok(points.Select(point => new RunningProgressionPointResponse(point.Date, point.DistanceKm,
+            point.DurationSeconds, point.AverageHeartRate, point.PaceSecondsPerKm)).ToArray());
+    }
 
     private static async Task<IResult> GetPlanAsync(
         Guid planId,

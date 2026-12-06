@@ -934,6 +934,14 @@ a:focus-visible {
 .strength-progression-filters, .strength-progression-charts { display: grid; gap: 0.75rem; margin-bottom: 1rem; }
 .strength-progression-filters .strength-input-label, .strength-progression-filters select { min-width: 0; }
 .strength-progression-period { max-width: 20rem; margin-bottom: 1rem; }
+.progression-navigation { display: flex; gap: .6rem; margin-bottom: 1rem; }
+.progression-navigation .active { border-color: var(--color-selected-border); background: var(--color-selected-bg); }
+.running-progression-link { margin-bottom: 1rem; }
+.running-progression-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+.running-progression-filters select { min-width: 0; width: 100%; }
+.running-progression-summary { margin: 1rem 0; }
+.running-progression-summary .running-summary-stat { overflow-wrap: anywhere; }
+.running-progression-summary .running-summary-stat strong { white-space: normal; }
 .strength-progression-filters { margin-top: 0.65rem; }
 .strength-progression-retry { margin-bottom: 0.75rem; }
 .strength-frequency { margin-bottom: 1.4rem; }

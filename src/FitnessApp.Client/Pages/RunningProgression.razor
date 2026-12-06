@@ -1,0 +1,181 @@
+@page "/progression/loeb"
+@attribute [Authorize]
+@using System.Globalization
+@using FitnessApp.Client.Running
+@using FitnessApp.Contracts.Running
+@inject RunningClient Running
+
+<PageTitle>Løbeprogression</PageTitle>
+
+<main class="strength-app strength-with-bottom-nav strength-progression running-progression" aria-labelledby="running-progression-title">
+    <header class="strength-mobile-header">
+        <div><h1 id="running-progression-title">Løbeprogression</h1></div>
+        <ProfileSettingsLink />
+    </header>
+
+    <ProgressionNavigation />
+
+    <div class="running-progression-filters">
+        <div class="strength-input-label">
+            <label for="running-progression-period">Periode</label>
+            <select id="running-progression-period" class="strength-input" @bind="days" @bind:after="LoadAsync" disabled="@loading">
+                <option value="30">Seneste 30 dage</option>
+                <option value="90">Seneste 90 dage</option>
+                <option value="365">Seneste 365 dage</option>
+            </select>
+        </div>
+        <div class="strength-input-label">
+            <label for="running-progression-distance">Sammenlign distance</label>
+            <select id="running-progression-distance" class="strength-input" @bind="distance" aria-describedby="running-distance-help">
+                <option value="">Alle distancer</option>
+                @foreach (var option in Distances)
+                {
+                    <option value="@option.ToString(CultureInfo.InvariantCulture)">Ca. @Distance(option)</option>
+                }
+            </select>
+        </div>
+    </div>
+    <p id="running-distance-help" class="strength-feedback">Vælg en distance for at sammenligne ture inden for 5 % af den.</p>
+
+    @if (loading)
+    {
+        <p class="strength-feedback" role="status">Indlæser løbeprogression…</p>
+    }
+    else if (error is not null)
+    {
+        <section class="strength-status-card" role="alert">
+            <p>@error</p>
+            <button type="button" class="strength-secondary-button" @onclick="LoadAsync">Prøv igen</button>
+        </section>
+    }
+    else
+    {
+        var visibleRuns = FilteredRuns();
+        if (visibleRuns.Count == 0)
+        {
+            <section class="strength-empty-compact">
+                <p>@(distance.Length > 0 ? "Ingen ture matcher distancen i denne periode." : "Du har ingen registrerede løbeture i denne periode.")</p>
+                @if (distance.Length > 0)
+                {
+                    <button class="strength-secondary-button" type="button" @onclick="() => distance = string.Empty">Vis alle distancer</button>
+                }
+                else
+                {
+                    <a href="/loeb/registrer">Registrer et løb</a>
+                }
+            </section>
+        }
+        else
+        {
+            var totalDistance = visibleRuns.Sum(run => run.DistanceKm);
+            var totalTime = visibleRuns.Sum(run => (long?)run.DurationSeconds);
+            <section class="running-week-summary running-progression-summary" aria-label="Periodens løb">
+                <div class="running-summary-stat"><strong>@visibleRuns.Count</strong><span>Registrerede ture</span></div>
+                <div class="running-summary-stat"><strong>@Distance(totalDistance > 0 ? totalDistance : null)</strong><span>Registreret distance</span></div>
+                <div class="running-summary-stat"><strong>@(totalTime is > 0 ? ClockTime(totalTime.Value) : "–")</strong><span>Registreret tid</span></div>
+            </section>
+
+            <div class="strength-progression-charts">
+                @foreach (var metric in Metrics)
+                {
+                    var series = visibleRuns.Where(run => metric.Value(run).HasValue).ToArray();
+                    if (series.Length == 0)
+                    {
+                        <article class="strength-editor-card strength-progression-chart">
+                            <h2>@metric.Title</h2>
+                            <p>Ingen målinger i perioden.</p>
+                        </article>
+                    }
+                    else
+                    {
+                        <ProgressionChart Title="@metric.Title" Unit="@metric.Unit" Points="series" Date="run => run.Date"
+                                          Value="run => metric.Value(run)!.Value" FormatTick="@metric.FormatTick"
+                                          Summary="@metric.FormatValue(metric.Value(series[^1])!.Value)"
+                                          SummaryLabel="Seneste måling" />
+                    }
+                }
+            </div>
+
+            <section class="strength-editor-card strength-progression-data" aria-labelledby="running-progression-data-title">
+                <h2 id="running-progression-data-title">Resultater pr. tur</h2>
+                <p>En streg viser en manglende måling.</p>
+                <table aria-labelledby="running-progression-data-title">
+                    <thead>
+                        <tr>
+                            <th scope="col">Dato</th>
+                            <th scope="col">Km</th>
+                            <th scope="col">Tid</th>
+                            <th scope="col">Min/km</th>
+                            <th scope="col">Puls</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var run in visibleRuns.Reverse())
+                        {
+                            <tr>
+                                <th scope="row"><time datetime="@run.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)">@run.Date.ToString("dd.MM.yy", CultureInfo.InvariantCulture)</time></th>
+                                <td>@Number(run.DistanceKm)</td>
+                                <td>@Time(run.DurationSeconds)</td>
+                                <td>@Time(run.PaceSecondsPerKm)</td>
+                                <td>@Number(run.AverageHeartRate)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </section>
+        }
+    }
+
+    <StrengthBottomNavigation Active="running" />
+</main>
+
+@code {
+    private static readonly NumberFormatInfo DanishNumbers = new() { NumberDecimalSeparator = "," };
+    private static readonly decimal[] Distances = [1m, 5m, 10m, 15m, 21.1m, 42.2m, 50m, 65m, 100m];
+    private static readonly Metric[] Metrics =
+    [
+        new("Distance", "km", run => run.DistanceKm, km => Distance(km)),
+        new("Tid", "", run => run.DurationSeconds, seconds => ClockTime((long)seconds), seconds => ClockTime((long)seconds)),
+        new("Tempo", "", run => run.PaceSecondsPerKm, seconds => $"{ClockTime((long)seconds)} min/km",
+            seconds => ClockTime((long)seconds)),
+        new("Gennemsnitspuls", "slag/min", run => run.AverageHeartRate, beats => $"{Number(beats)} slag/min")
+    ];
+
+    private IReadOnlyList<RunningProgressionPointResponse> runs = [];
+    private int days = 90;
+    private string distance = "";
+    private string? error;
+    private bool loading;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        error = null;
+        var result = await Running.GetProgressionAsync(days);
+        runs = result.Value ?? [];
+        error = result.Error;
+        loading = false;
+    }
+
+    private IReadOnlyList<RunningProgressionPointResponse> FilteredRuns()
+    {
+        if (!decimal.TryParse(distance, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var kilometres))
+        {
+            return runs;
+        }
+
+        return runs.Where(run => run.DistanceKm is { } km && Math.Abs(km - kilometres) <= kilometres * 0.05m).ToArray();
+    }
+
+    private static string Number(decimal? value) => value?.ToString("0.##", DanishNumbers) ?? "–";
+    private static string Distance(decimal? km) => km is { } value ? $"{Number(value)} km" : "–";
+    private static string Time(int? seconds) => seconds is { } value ? ClockTime(value) : "–";
+    private static string ClockTime(long seconds) => seconds >= 3600
+        ? $"{seconds / 3600}:{seconds / 60 % 60:00}:{seconds % 60:00}"
+        : $"{seconds / 60}:{seconds % 60:00}";
+
+    private sealed record Metric(string Title, string Unit, Func<RunningProgressionPointResponse, decimal?> Value,
+        Func<decimal, string> FormatValue, Func<decimal, string>? FormatTick = null);
+}

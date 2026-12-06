@@ -86,6 +86,9 @@ public sealed record RunningResultData(
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc);
 
+public sealed record RunningProgressionPoint(
+    DateOnly Date, decimal? DistanceKm, int? DurationSeconds, int? AverageHeartRate, int? PaceSecondsPerKm);
+
 public sealed record RunningSessionData(
     Guid Id,
     Guid PlanId,
@@ -137,6 +140,8 @@ public sealed record RunningSessionListResult(RunningStatus Status, IReadOnlyLis
 public interface IRunningService
 {
     Task<RunningOverviewData> GetOverviewAsync(string userId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<RunningProgressionPoint>> GetProgressionAsync(string userId, int days,
+        CancellationToken cancellationToken);
     Task<RunningPlanData?> GetPlanAsync(string userId, Guid planId, CancellationToken cancellationToken);
     RunningPlanAssessment? AssessPlan(string userId, RunningPlanInput input);
     Task<RunningPlanResult> CreatePlanAsync(string userId, RunningPlanInput input, CancellationToken cancellationToken);
