@@ -89,6 +89,9 @@ public sealed class UpdateRunningResultRequest
     public string? Note { get; set; }
 }
 
+public sealed record RunningProgressionPointResponse(
+    DateOnly Date, decimal? DistanceKm, int? DurationSeconds, int? AverageHeartRate, int? PaceSecondsPerKm);
+
 public sealed record RunningResultResponse(
     Guid Id,
     Guid? SessionId,
