@@ -98,7 +98,7 @@ public static class RunningRules
     public const int MaxPaceSecondsPerKm = 3_600;
     public const int MaxNoteLength = 500;
     public const int MaxStructureLength = 500;
-    public const int MaxPlanLengthDays = 365;
+    public const int MaxPlanLengthYears = 2;
     public const int MinPlanLengthDays = 7;
     public const int MaxCalendarRangeDays = 93;
     public const decimal MaxRecentWeeklyDistanceKm = 300m;

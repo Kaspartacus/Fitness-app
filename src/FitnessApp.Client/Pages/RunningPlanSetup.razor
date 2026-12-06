@@ -13,7 +13,7 @@
 <main class="strength-app running-app running-wizard strength-with-bottom-nav" aria-labelledby="setup-title">
     <header class="strength-back-header">
         <a class="strength-icon-button" href="/loeb" aria-label="Afbryd planopsætning" title="Afbryd planopsætning">←</a>
-        <div><p class="strength-overline running-wizard-step">TRIN @(step + 1) AF 7</p><h1 id="setup-title">@(StepHeading)</h1></div>
+        <div><p class="strength-overline running-wizard-step">Trin @StepNumber af @VisibleSteps.Count()</p><h1 id="setup-title">Opret løbeplan</h1></div>
         <span class="strength-header-spacer"></span>
     </header>
 
@@ -28,99 +28,119 @@
     else
     {
         <div class="running-wizard-content">
+            <h2 class="running-wizard-title" tabindex="-1" @ref="questionHeading">@StepQuestion</h2>
             @switch (step)
             {
-                case 0:
-                    <h2 class="running-wizard-title">Hvad er dit løbeniveau?</h2><p class="running-wizard-copy">Vær ærlig — planen tilpasses dit niveau.</p>
+                case SetupStep.Level:
                     <div class="running-wizard-options">
                         @foreach (var level in Levels)
                         {
-                            <button class="running-choice @(draft.Level == level.Value ? "is-selected" : null)" type="button" @onclick="() => SelectLevel(level.Value)"><strong>@level.Name</strong><small>@level.Description</small></button>
+                            <button class="running-choice @(draft.Level == level.Value ? "is-selected" : null)" type="button"
+                                    aria-pressed="@(draft.Level == level.Value ? "true" : "false")" @onclick="() => SelectLevel(level.Value)">
+                                <strong>@level.Name</strong><small>@level.Description</small>
+                            </button>
                         }
                     </div>
                     break;
-                case 1:
-                    <h2 class="running-wizard-title">Hvordan har du løbet de sidste fire uger?</h2>
-                    <p class="running-wizard-copy">Tænk på dine almindelige ture. Angiv 0 km, hvis du ikke har løbet, eller markér, at dit grundlag er usikkert.</p>
-                    <label class="strength-input-label running-wizard-custom-input">Typisk distance pr. uge (km)
-                        <input class="strength-input" inputmode="decimal" autocomplete="off" @bind="draft.WeeklyDistanceText" @bind:event="oninput" @bind:after="MarkDirty" />
-                    </label>
-                    <label class="strength-input-label running-wizard-custom-input">Længste tur (km)
-                        <input class="strength-input" inputmode="decimal" autocomplete="off" @bind="draft.LongestRunText" @bind:event="oninput" @bind:after="MarkDirty" />
-                    </label>
-                    <label class="running-wizard-uncertain">
-                        <input type="checkbox" @bind="draft.TrainingBaseUncertain" @bind:after="MarkDirty" />
-                        Jeg er usikker på mit løbegrundlag
-                    </label>
-                    <details class="running-wizard-optional" open="@draft.HasPaceInput">
-                        <summary>Tilføj et nyligt resultat eller temposkøn</summary>
-                        <label class="strength-input-label running-wizard-custom-input">Resultatets distance (km)
-                            <input class="strength-input" inputmode="decimal" autocomplete="off" @bind="draft.RecentResultDistanceText" @bind:event="oninput" @bind:after="MarkDirty" />
-                        </label>
-                        <div class="running-wizard-custom-input">
-                            <RunningDurationFields IdPrefix="recent-running-result" Label="Resultatets tid"
-                                                   @bind-Minutes="draft.RecentResultMinutes" @bind-Seconds="draft.RecentResultSeconds" OnInput="MarkDirty" />
-                        </div>
-                        <p class="running-wizard-copy">Brug en tid, du allerede kender fra en tur de sidste fire uger.</p>
-                        <label class="strength-input-label running-wizard-custom-input">Anslået distance på 30 minutter (km)
-                            <input class="strength-input" inputmode="decimal" autocomplete="off" @bind="draft.ThirtyMinuteDistanceText" @bind:event="oninput" @bind:after="MarkDirty" />
-                        </label>
-                    </details>
-                    break;
-                case 2:
-                    <h2 class="running-wizard-title">Hvor langt vil du kunne løbe?</h2><p class="running-wizard-copy">Vælg den distance, du vil arbejde hen imod.</p>
-                    <div class="running-wizard-options">@foreach (var goal in GoalPresets) { <button class="running-choice @(draft.TargetDistanceText == goal.Value ? "is-selected" : null)" type="button" @onclick="() => SelectGoal(goal.Value)"><strong>@goal.Name</strong></button> }</div>
-                    <label class="strength-input-label running-wizard-custom-input">Anden distance <input class="strength-input" inputmode="decimal" autocomplete="off" placeholder="fx 7,5" @bind="draft.TargetDistanceText" @bind:event="oninput" @bind:after="MarkDirty" /><span>km</span></label>
-                    <div class="running-wizard-custom-input">
-                        <RunningDurationFields IdPrefix="running-goal-duration" Label="Ønsket sluttid (valgfrit)"
-                                               @bind-Minutes="draft.GoalMinutes" @bind-Seconds="draft.GoalSeconds" OnInput="MarkDirty" />
+                case SetupStep.PaceMethod:
+                    <div class="running-wizard-options">
+                        <button class="running-choice @(SelectedPace == PaceMethod.FiveKilometers ? "is-selected" : null)" type="button"
+                                aria-pressed="@(SelectedPace == PaceMethod.FiveKilometers ? "true" : "false")" @onclick="() => SelectPace(PaceMethod.FiveKilometers)">
+                            <strong>Tid på 5 km</strong><small>Brug en tid, du kan løbe nu.</small>
+                        </button>
+                        <button class="running-choice @(SelectedPace == PaceMethod.ThirtyMinutes ? "is-selected" : null)" type="button"
+                                aria-pressed="@(SelectedPace == PaceMethod.ThirtyMinutes ? "true" : "false")" @onclick="() => SelectPace(PaceMethod.ThirtyMinutes)">
+                            <strong>Distance på 30 minutter</strong><small>Brug en distance, du kender, eller giv et skøn.</small>
+                        </button>
+                        <button class="running-choice @(SelectedPace == PaceMethod.Unknown ? "is-selected" : null)" type="button"
+                                aria-pressed="@(SelectedPace == PaceMethod.Unknown ? "true" : "false")" @onclick="() => SelectPace(PaceMethod.Unknown)">
+                            <strong>Det ved jeg ikke</strong><small>Brug dit løbeniveau som udgangspunkt.</small>
+                        </button>
                     </div>
                     break;
-                case 3:
-                    <h2 class="running-wizard-title">Hvor mange dage om ugen vil du løbe?</h2><p class="running-wizard-copy">Realistisk og bæredygtig er bedre end ambitiøs og opgivet.</p>
-                    <div class="running-frequency-choices">@foreach (var frequency in Enumerable.Range(1, 7)) { <button class="running-frequency-choice @(draft.WeeklyFrequency == frequency ? "is-selected" : null)" type="button" @onclick="() => SelectFrequency(frequency)">@frequency</button> }</div>
-                    break;
-                case 4:
-                    <h2 class="running-wizard-title">Hvilke dage vil du løbe?</h2><p class="running-wizard-copy">Vælg @draft.WeeklyFrequency @(draft.WeeklyFrequency == 1 ? "dag" : "dage") der passer dig bedst. <strong>@draft.SelectedDays.Count af @draft.WeeklyFrequency valgt</strong></p>
-                    <div class="running-day-choices">@foreach (var day in Days) { <button class="running-day-choice @(draft.SelectedDays.Contains(day) ? "is-selected" : null)" type="button" @onclick="() => ToggleDay(day)">@RunningPresentation.Weekday(day)</button> }</div>
-                    @if (draft.SelectedDays.Count > 0)
+                case SetupStep.PaceValue:
+                    @if (SelectedPace == PaceMethod.FiveKilometers)
                     {
-                        <details class="running-wizard-optional" open="@draft.HasDayPreference">
-                            <summary>Vælg dage til bestemte ture (valgfrit)</summary>
-                            <p class="running-wizard-copy">Planen bruger dine ønsker, når der er plads til variation og restitution. Måldagen følger den dato, du vælger.</p>
-                            <label class="strength-input-label running-wizard-custom-input">Kort, rolig tur
-                                <select class="strength-input" @bind="draft.PreferredEasyDay" @bind:after="MarkDirty">
-                                    <option value="">Lad appen vælge</option>
-                                    @foreach (var day in Days.Where(draft.SelectedDays.Contains))
-                                    {
-                                        <option value="@day" disabled="@(day == draft.PreferredLongDay || day == draft.PreferredQualityDay)">@RunningPresentation.Weekday(day)</option>
-                                    }
-                                </select>
-                            </label>
-                            <label class="strength-input-label running-wizard-custom-input">Lang tur
-                                <select class="strength-input" @bind="draft.PreferredLongDay" @bind:after="MarkDirty">
-                                    <option value="">Lad appen vælge</option>
-                                    @foreach (var day in Days.Where(draft.SelectedDays.Contains))
-                                    {
-                                        <option value="@day" disabled="@(day == draft.PreferredEasyDay || day == draft.PreferredQualityDay)">@RunningPresentation.Weekday(day)</option>
-                                    }
-                                </select>
-                            </label>
-                            <label class="strength-input-label running-wizard-custom-input">Tempo eller intervaller
-                                <select class="strength-input" @bind="draft.PreferredQualityDay" @bind:after="MarkDirty">
-                                    <option value="">Lad appen vælge</option>
-                                    @foreach (var day in Days.Where(draft.SelectedDays.Contains))
-                                    {
-                                        <option value="@day" disabled="@(day == draft.PreferredEasyDay || day == draft.PreferredLongDay)">@RunningPresentation.Weekday(day)</option>
-                                    }
-                                </select>
-                            </label>
-                        </details>
+                        <p class="running-wizard-copy">Brug en tid fra en nylig tur eller dit bedste skøn.</p>
+                        <RunningDurationFields IdPrefix="recent-five-km" Label="Tid på 5 km"
+                                               @bind-Minutes="draft.FiveKilometerMinutes" @bind-Seconds="draft.FiveKilometerSeconds" OnInput="MarkDirty" />
+                    }
+                    else
+                    {
+                        <p class="running-wizard-copy">Tag udgangspunkt i det, du kan løbe i dag.</p>
+                        <label class="strength-input-label running-wizard-custom-input">Distance på 30 minutter (km)
+                            <input class="strength-input" inputmode="decimal" autocomplete="off" placeholder="fx 4,5"
+                                   @bind="draft.ThirtyMinuteDistanceText" @bind:event="oninput" @bind:after="MarkDirty" />
+                        </label>
                     }
                     break;
-                case 5:
-                    <h2 class="running-wizard-title">Hvornår vil du nå målet?</h2>
-                    <p class="running-wizard-copy">Appen vurderer datoen ud fra dit løbegrundlag, mål og træningsdage.</p>
+                case SetupStep.LongestRun:
+                    <p class="running-wizard-copy">Tænk på de sidste fire uger. Skriv 0, hvis du ikke har løbet, eller fortsæt uden at udfylde feltet.</p>
+                    <label class="strength-input-label running-wizard-custom-input">Længste tur (km)
+                        <input class="strength-input" inputmode="decimal" autocomplete="off" placeholder="Valgfrit"
+                               @bind="draft.LongestRunText" @bind:event="oninput" @bind:after="MarkDirty" />
+                    </label>
+                    break;
+                case SetupStep.GoalDistance:
+                    <div class="running-wizard-options">
+                        @foreach (var goal in GoalPresets)
+                        {
+                            <button class="running-choice @(draft.TargetDistanceText == goal.Value ? "is-selected" : null)" type="button"
+                                    aria-pressed="@(draft.TargetDistanceText == goal.Value ? "true" : "false")" @onclick="() => SelectGoal(goal.Value)">
+                                <strong>@goal.Name</strong>
+                            </button>
+                        }
+                    </div>
+                    <label class="strength-input-label running-wizard-custom-input">Anden distance
+                        <input class="strength-input" inputmode="decimal" autocomplete="off" placeholder="fx 7,5"
+                               @bind="draft.TargetDistanceText" @bind:event="oninput" @bind:after="MarkDirty" /><span>km</span>
+                    </label>
+                    break;
+                case SetupStep.GoalTime:
+                    <p class="running-wizard-copy">Fortsæt, hvis dit mål er at gennemføre distancen uden en bestemt tid.</p>
+                    <RunningDurationFields IdPrefix="running-goal-duration" Label="Ønsket sluttid (valgfrit)"
+                                           @bind-Minutes="draft.GoalMinutes" @bind-Seconds="draft.GoalSeconds" OnInput="MarkDirty" />
+                    break;
+                case SetupStep.Days:
+                    <p class="running-wizard-copy">Vælg de dage, hvor du vil træne. Så ved planen, hvor mange pas den skal lægge om ugen.</p>
+                    <div class="running-day-choices">
+                        @foreach (var day in Days)
+                        {
+                            <button class="running-day-choice @(draft.SelectedDays.Contains(day) ? "is-selected" : null)" type="button"
+                                    aria-pressed="@(draft.SelectedDays.Contains(day) ? "true" : "false")" @onclick="() => ToggleDay(day)">
+                                @RunningPresentation.Weekday(day)
+                            </button>
+                        }
+                    </div>
+                    break;
+                case SetupStep.WorkoutPreferences:
+                    <p class="running-wizard-copy">Du kan vælge en ugedag til den korte tur, langturen og tempo eller intervaller.</p>
+                    <div class="running-wizard-options">
+                        <button class="running-choice @(!draft.CustomizeWorkoutDays ? "is-selected" : null)" type="button"
+                                aria-pressed="@(!draft.CustomizeWorkoutDays ? "true" : "false")" @onclick="() => SetCustomizeWorkoutDays(false)">
+                            <strong>Lad appen vælge</strong>
+                        </button>
+                        <button class="running-choice @(draft.CustomizeWorkoutDays ? "is-selected" : null)" type="button"
+                                aria-pressed="@(draft.CustomizeWorkoutDays ? "true" : "false")" @onclick="() => SetCustomizeWorkoutDays(true)">
+                            <strong>Vælg dage til bestemte ture</strong>
+                        </button>
+                    </div>
+                    break;
+                case SetupStep.EasyDay:
+                case SetupStep.LongDay:
+                case SetupStep.QualityDay:
+                    <label class="strength-input-label running-wizard-custom-input">@PreferenceLabel
+                        <select class="strength-input" @bind="PreferredDay" @bind:after="MarkDirty">
+                            <option value="">Lad appen vælge</option>
+                            @foreach (var day in Days.Where(draft.SelectedDays.Contains))
+                            {
+                                <option value="@day" disabled="@IsReservedDay(day)">@RunningPresentation.Weekday(day)</option>
+                            }
+                        </select>
+                    </label>
+                    break;
+                case SetupStep.GoalDate:
+                    <p class="running-wizard-copy">Vælg en dato op til to år frem. Appen vurderer datoen ud fra dit løbegrundlag, mål og træningsdage.</p>
                     <RunningDatePicker Id="running-target-date" Label="Måldato" ModalTitle="Vælg måldato" Placeholder="Vælg en måldato" Value="@TargetDate" ValueChanged="SetTargetDateAsync" Min="@MinimumTargetDate" Max="@MaximumTargetDate" />
                     @if (TargetDate is { } goalDate && !draft.SelectedDays.Contains(goalDate.DayOfWeek))
                     {
@@ -152,20 +172,13 @@
                     }
                     break;
                 default:
-                    <h2 class="running-wizard-title">Din løbeplan</h2><p class="running-wizard-copy">Bekræft oplysningerne, før planen oprettes.</p>
+                    <p class="running-wizard-copy">Bekræft oplysningerne, før planen oprettes.</p>
                     <section class="strength-editor-card running-review">
                         <div class="running-review-row"><span>Niveau</span><strong>@LevelName(draft.Level)</strong></div>
-                        @if (!string.IsNullOrWhiteSpace(draft.WeeklyDistanceText))
-                        {
-                            <div class="running-review-row"><span>Typisk uge</span><strong>@draft.WeeklyDistanceText km</strong></div>
-                        }
+                        <div class="running-review-row"><span>Nuværende løbeform</span><strong>@PaceSummary</strong></div>
                         @if (!string.IsNullOrWhiteSpace(draft.LongestRunText))
                         {
                             <div class="running-review-row"><span>Længste tur</span><strong>@draft.LongestRunText km</strong></div>
-                        }
-                        @if (draft.TrainingBaseUncertain)
-                        {
-                            <div class="running-review-row"><span>Løbegrundlag</span><strong>Usikkert</strong></div>
                         }
                         <div class="running-review-row"><span>Måldistance</span><strong>@draft.TargetDistanceText km</strong></div>
                         <div class="running-review-row"><span>Måldato</span><strong>@FormattedTargetDate</strong></div>
@@ -173,7 +186,6 @@
                         {
                             <div class="running-review-row"><span>Ønsket sluttid</span><strong>@RunningPresentation.Duration(goalDuration)</strong></div>
                         }
-                        <div class="running-review-row"><span>Frekvens</span><strong>@draft.WeeklyFrequency @(draft.WeeklyFrequency == 1 ? "dag" : "dage") om ugen</strong></div>
                         <div class="running-review-row"><span>Løbedage</span><strong>@string.Join(" · ", draft.SelectedDays.OrderBy(DayOrder).Select(RunningPresentation.Weekday))</strong></div>
                         @if (draft.PreferredEasyDay is { } easyDay)
                         {
@@ -196,13 +208,13 @@
         </div>
 
         <footer class="running-wizard-footer">
-            @if (step == 0)
+            @if (step == SetupStep.Level)
             {
                 <button class="strength-primary-button" type="button" @onclick="NextAsync">Fortsæt</button>
             }
-            else if (step < 6)
+            else if (step != SetupStep.Review)
             {
-                <div class="running-wizard-navigation"><button class="strength-outline-button" type="button" @onclick="BackAsync">Tilbage</button><button class="strength-primary-button" type="button" @onclick="NextAsync" disabled="@(step == 5 && assessment?.IsFeasible is not true)">Fortsæt</button></div>
+                <div class="running-wizard-navigation"><button class="strength-outline-button" type="button" @onclick="BackAsync">Tilbage</button><button class="strength-primary-button" type="button" @onclick="NextAsync" disabled="@(step == SetupStep.GoalDate && assessment?.IsFeasible is not true)">Fortsæt</button></div>
             }
             else
             {
@@ -238,7 +250,9 @@
     private RunningPlanAssessmentResponse? assessment;
     private int assessmentRevision;
     private bool isAssessing;
-    private int step;
+    private SetupStep step = SetupStep.Level;
+    private ElementReference questionHeading;
+    private bool focusQuestion;
     private bool isLoading;
     private bool isSaving;
     private bool isDirty;
@@ -250,10 +264,77 @@
     private string? saveError;
     private string? assessmentError;
 
-    private string StepHeading => step switch { 0 => "Dit løbeniveau", 1 => "Nuværende form", 2 => "Dit mål", 3 => "Træningsfrekvens", 4 => "Løbedage", 5 => "Måldato", _ => "Klar til at løbe" };
+    private static readonly SetupStep[] Steps = Enum.GetValues<SetupStep>();
+    private IEnumerable<SetupStep> VisibleSteps => Steps.Where(item => item switch
+    {
+        SetupStep.PaceValue => SelectedPace != PaceMethod.Unknown,
+        SetupStep.EasyDay or SetupStep.LongDay or SetupStep.QualityDay => draft.CustomizeWorkoutDays,
+        _ => true
+    });
+    private int StepNumber => VisibleSteps.TakeWhile(item => item != step).Count() + 1;
+    private PaceMethod SelectedPace => draft.Pace ?? (draft.Level is RunningLevel.NewToRunning or RunningLevel.Beginner
+        ? PaceMethod.ThirtyMinutes : PaceMethod.FiveKilometers);
+    private string StepQuestion => step switch
+    {
+        SetupStep.Level => "Hvor erfaren er du som løber?",
+        SetupStep.PaceMethod => "Hvordan vil du angive din løbeform?",
+        SetupStep.PaceValue => SelectedPace == PaceMethod.FiveKilometers
+            ? "Hvor hurtigt kan du løbe 5 km?" : "Hvor langt kan du løbe på 30 minutter?",
+        SetupStep.LongestRun => "Hvor lang var din længste tur?",
+        SetupStep.GoalDistance => "Hvor langt vil du løbe?",
+        SetupStep.GoalTime => "Har du en ønsket sluttid?",
+        SetupStep.Days => "Hvilke dage vil du løbe?",
+        SetupStep.WorkoutPreferences => "Vil du selv fordele dine pas?",
+        SetupStep.EasyDay => "Hvornår vil du helst løbe den korte tur?",
+        SetupStep.LongDay => "Hvornår vil du helst løbe langt?",
+        SetupStep.QualityDay => "Hvornår vil du helst løbe tempo eller intervaller?",
+        SetupStep.GoalDate => "Hvornår vil du nå målet?",
+        _ => "Din løbeplan"
+    };
+    private string PaceSummary => SelectedPace switch
+    {
+        PaceMethod.FiveKilometers when TryParseOptionalDuration(draft.FiveKilometerMinutes, draft.FiveKilometerSeconds, out var time)
+            => $"5 km på {RunningPresentation.Duration(time)}",
+        PaceMethod.ThirtyMinutes => $"{draft.ThirtyMinuteDistanceText} km på 30 minutter",
+        _ => "Beregnet ud fra dit niveau"
+    };
+    private string PreferenceLabel => step switch
+    {
+        SetupStep.EasyDay => "Kort, rolig tur",
+        SetupStep.LongDay => "Lang tur",
+        _ => "Tempo eller intervaller"
+    };
+    private DayOfWeek? PreferredDay
+    {
+        get => step switch
+        {
+            SetupStep.EasyDay => draft.PreferredEasyDay,
+            SetupStep.LongDay => draft.PreferredLongDay,
+            _ => draft.PreferredQualityDay
+        };
+        set
+        {
+            switch (step)
+            {
+                case SetupStep.EasyDay: draft.PreferredEasyDay = value; break;
+                case SetupStep.LongDay: draft.PreferredLongDay = value; break;
+                case SetupStep.QualityDay: draft.PreferredQualityDay = value; break;
+            }
+        }
+    }
+
     private string FormattedTargetDate => TryGetTargetDate(out var date) ? $"{RunningPresentation.Date(date)} {date.Year}" : draft.TargetDateText;
 
     protected override Task OnInitializedAsync() => LoadExistingAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusQuestion)
+        {
+            focusQuestion = false;
+            await questionHeading.FocusAsync();
+        }
+    }
 
     private async Task LoadExistingAsync()
     {
@@ -270,61 +351,45 @@
         isLoading = false;
     }
 
-    private async Task NextAsync()
+    private Task NextAsync() => step != SetupStep.Review && ValidateStep() ? ChangeStepAsync(1) : Task.CompletedTask;
+
+    private Task BackAsync() => step == SetupStep.Level ? Task.CompletedTask : ChangeStepAsync(-1);
+
+    private async Task ChangeStepAsync(int offset)
     {
-        if (!ValidateStep())
-        {
-            return;
-        }
-
-        if (step < 6)
-        {
-            step++;
-            validationError = null;
-        }
-
-        if (step == 5)
+        var visibleSteps = VisibleSteps.ToArray();
+        step = visibleSteps[Array.IndexOf(visibleSteps, step) + offset];
+        validationError = null;
+        saveError = null;
+        InvalidateAssessment();
+        focusQuestion = true;
+        if (step == SetupStep.GoalDate)
         {
             await CheckAssessmentAsync();
-        }
-    }
-
-    private async Task BackAsync()
-    {
-        if (step > 0)
-        {
-            step--;
-            validationError = null;
-            saveError = null;
-            InvalidateAssessment();
-            if (step == 5)
-            {
-                await CheckAssessmentAsync();
-            }
         }
     }
 
     private bool ValidateStep()
     {
         validationError = null;
-        if (step == 1 && !TryReadTrainingBase(new RunningPlanRequest()))
+        switch (step)
         {
-            validationError ??= "Kontrollér oplysningerne om dit løbegrundlag.";
+            case SetupStep.PaceValue:
+                return TryReadPace(new RunningPlanRequest());
+            case SetupStep.LongestRun:
+                return TryReadLongestRun(out _);
+            case SetupStep.GoalDistance:
+                return TryReadGoalDistance(out _);
+            case SetupStep.GoalTime:
+                return TryReadGoal(new RunningPlanRequest());
+            case SetupStep.Days when draft.SelectedDays.Count == 0:
+                validationError = "Vælg mindst én dag at løbe på.";
+                return false;
+            case SetupStep.GoalDate:
+                return assessment?.IsFeasible is true;
+            default:
+                return true;
         }
-        else if (step == 2 && !TryReadGoal(new RunningPlanRequest()))
-        {
-            validationError ??= "Kontrollér oplysningerne om dit mål.";
-        }
-        else if (step == 4 && draft.SelectedDays.Count != draft.WeeklyFrequency)
-        {
-            validationError = $"Vælg præcis {draft.WeeklyFrequency} {(draft.WeeklyFrequency == 1 ? "dag" : "dage")}.";
-        }
-        else if (step == 5 && assessment?.IsFeasible is not true)
-        {
-            return false;
-        }
-
-        return validationError is null;
     }
 
     private async Task CreateOrAskAsync()
@@ -361,7 +426,6 @@
                 ThirtyMinuteDistanceKm = request.ThirtyMinuteDistanceKm,
                 TargetDistanceKm = request.TargetDistanceKm,
                 TargetDate = request.TargetDate,
-                RecentWeeklyDistanceKm = request.RecentWeeklyDistanceKm,
                 RecentLongestRunKm = request.RecentLongestRunKm,
                 TrainingBaseUncertain = request.TrainingBaseUncertain,
                 RecentResultDistanceKm = request.RecentResultDistanceKm,
@@ -434,7 +498,7 @@
 
         request.Level = draft.Level;
         request.TargetDate = date;
-        request.WeeklyFrequency = draft.WeeklyFrequency;
+        request.WeeklyFrequency = draft.SelectedDays.Count;
         request.SelectedDays = draft.SelectedDays.OrderBy(DayOrder).ToList();
         request.PreferredEasyDay = draft.PreferredEasyDay;
         request.PreferredLongDay = draft.PreferredLongDay;
@@ -444,53 +508,71 @@
 
     private bool TryReadTrainingBase(RunningPlanRequest request)
     {
-        if (!TryParseOptionalDistance(draft.WeeklyDistanceText, 0m, 300m, out var weekly) ||
-            !TryParseOptionalDistance(draft.LongestRunText, 0m, 200m, out var longest))
+        if (!TryReadPace(request) || !TryReadLongestRun(out var longest))
         {
-            validationError = "Angiv højst 300 km for en typisk uge og 200 km for den længste tur.";
             return false;
         }
 
-        if (!draft.TrainingBaseUncertain && (!weekly.HasValue || !longest.HasValue))
-        {
-            validationError = "Angiv din ugentlige distance og længste tur, eller markér, at du er usikker.";
-            return false;
-        }
-
-        if (!TryParseOptionalDistance(draft.RecentResultDistanceText, 0.1m, 200m, out var resultDistance) ||
-            !TryParseOptionalDuration(draft.RecentResultMinutes, draft.RecentResultSeconds, out var resultDuration) ||
-            resultDistance.HasValue != resultDuration.HasValue)
-        {
-            validationError = "Angiv både en distance på 0,1–200 km og en gyldig tid på højst 24 timer for det nylige resultat.";
-            return false;
-        }
-
-        if (resultDistance is { } knownDistance && resultDuration!.Value / knownDistance < 150m)
-        {
-            validationError = "Kontrollér det nylige resultat. Tiden skal mindst svare til 2 minutter og 30 sekunder pr. kilometer.";
-            return false;
-        }
-
-        if (!TryParseOptionalDistance(draft.ThirtyMinuteDistanceText, 0.5m, 15m, out var paceEstimate))
-        {
-            validationError = "Angiv et temposkøn mellem 0,5 og 15 km, eller lad feltet stå tomt.";
-            return false;
-        }
-
-        request.ThirtyMinuteDistanceKm = paceEstimate ?? 0m;
-        request.RecentWeeklyDistanceKm = weekly;
-        request.RecentLongestRunKm = longest;
-        request.TrainingBaseUncertain = draft.TrainingBaseUncertain;
-        request.RecentResultDistanceKm = resultDistance;
-        request.RecentResultDurationSeconds = resultDuration;
+        request.RecentLongestRunKm = longest ?? (draft.Level == RunningLevel.NewToRunning && SelectedPace == PaceMethod.Unknown ? 0m : null);
+        request.TrainingBaseUncertain = SelectedPace == PaceMethod.Unknown || !longest.HasValue;
         return true;
+    }
+
+    private bool TryReadPace(RunningPlanRequest request)
+    {
+        switch (SelectedPace)
+        {
+            case PaceMethod.FiveKilometers:
+                if (!TryParseOptionalDuration(draft.FiveKilometerMinutes, draft.FiveKilometerSeconds, out var duration) ||
+                    duration is null or < 750)
+                {
+                    validationError = "Angiv din tid på 5 km. Den skal være mindst 12:30.";
+                    return false;
+                }
+
+                request.RecentResultDistanceKm = 5m;
+                request.RecentResultDurationSeconds = duration;
+                break;
+            case PaceMethod.ThirtyMinutes:
+                if (!TryParseOptionalDistance(draft.ThirtyMinuteDistanceText, 0.5m, 15m, out var distance) || distance is null)
+                {
+                    validationError = "Angiv en distance mellem 0,5 og 15 km.";
+                    return false;
+                }
+
+                request.ThirtyMinuteDistanceKm = distance.Value;
+                break;
+        }
+
+        return true;
+    }
+
+    private bool TryReadLongestRun(out decimal? longest)
+    {
+        if (TryParseOptionalDistance(draft.LongestRunText, 0m, 200m, out longest))
+        {
+            return true;
+        }
+
+        validationError = "Angiv en længste tur mellem 0 og 200 km, eller lad feltet stå tomt.";
+        return false;
+    }
+
+    private bool TryReadGoalDistance(out decimal target)
+    {
+        if (RunningPresentation.TryParseDistance(draft.TargetDistanceText, out target) && target is >= 1m and <= 100m)
+        {
+            return true;
+        }
+
+        validationError = "Angiv en måldistance mellem 1 og 100 km.";
+        return false;
     }
 
     private bool TryReadGoal(RunningPlanRequest request)
     {
-        if (!RunningPresentation.TryParseDistance(draft.TargetDistanceText, out var target) || target is < 1m or > 100m)
+        if (!TryReadGoalDistance(out var target))
         {
-            validationError = "Angiv en måldistance mellem 1 og 100 km.";
             return false;
         }
 
@@ -582,7 +664,7 @@
     private bool TryGetTargetDate(out DateOnly date) => DateOnly.TryParseExact(draft.TargetDateText, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
     private DateOnly? TargetDate => TryGetTargetDate(out var date) ? date : null;
     private DateOnly MinimumTargetDate => RunningPresentation.CopenhagenToday.AddDays(7);
-    private DateOnly MaximumTargetDate => RunningPresentation.CopenhagenToday.AddDays(365);
+    private DateOnly MaximumTargetDate => RunningPresentation.CopenhagenToday.AddYears(2);
     private Task SetTargetDateAsync(DateOnly? date)
     {
         draft.TargetDateText = date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
@@ -591,48 +673,49 @@
     }
     private void SelectLevel(RunningLevel level) { draft.Level = level; MarkDirty(); }
     private void SelectGoal(string value) { draft.TargetDistanceText = value; MarkDirty(); }
-    private void SelectFrequency(int value)
+    private void SelectPace(PaceMethod method) { draft.Pace = method; MarkDirty(); }
+
+    private void SetCustomizeWorkoutDays(bool customize)
     {
-        draft.WeeklyFrequency = value;
-        while (draft.SelectedDays.Count > value)
+        draft.CustomizeWorkoutDays = customize;
+        if (!customize)
         {
-            RemoveSelectedDay(draft.SelectedDays.OrderByDescending(DayOrder).First());
+            draft.PreferredEasyDay = null;
+            draft.PreferredLongDay = null;
+            draft.PreferredQualityDay = null;
         }
 
         MarkDirty();
     }
+
+    private bool IsReservedDay(DayOfWeek day) =>
+        step != SetupStep.EasyDay && draft.PreferredEasyDay == day ||
+        step != SetupStep.LongDay && draft.PreferredLongDay == day ||
+        step != SetupStep.QualityDay && draft.PreferredQualityDay == day;
 
     private void ToggleDay(DayOfWeek day)
     {
-        validationError = null;
-        if (draft.SelectedDays.Contains(day))
+        if (draft.SelectedDays.Remove(day))
         {
-            RemoveSelectedDay(day);
-        }
-        else if (draft.SelectedDays.Count < draft.WeeklyFrequency)
-        {
-            draft.SelectedDays.Add(day);
+            if (draft.PreferredEasyDay == day) draft.PreferredEasyDay = null;
+            if (draft.PreferredLongDay == day) draft.PreferredLongDay = null;
+            if (draft.PreferredQualityDay == day) draft.PreferredQualityDay = null;
         }
         else
         {
-            validationError = $"Vælg højst {draft.WeeklyFrequency} {(draft.WeeklyFrequency == 1 ? "dag" : "dage")}.";
+            draft.SelectedDays.Add(day);
         }
 
         MarkDirty();
     }
 
-    private void RemoveSelectedDay(DayOfWeek day)
-    {
-        draft.SelectedDays.Remove(day);
-        if (draft.PreferredEasyDay == day) draft.PreferredEasyDay = null;
-        if (draft.PreferredLongDay == day) draft.PreferredLongDay = null;
-        if (draft.PreferredQualityDay == day) draft.PreferredQualityDay = null;
-    }
     private void MarkDirty()
     {
         isDirty = true;
+        validationError = null;
         InvalidateAssessment();
     }
+
     private static int DayOrder(DayOfWeek day) => ((int)day + 6) % 7;
     private static string LevelName(RunningLevel level) => level switch { RunningLevel.NewToRunning => "Helt ny", RunningLevel.Beginner => "Begynder", RunningLevel.Recreational => "Let øvet", RunningLevel.Trained => "Øvet", _ => "Erfaren" };
 
@@ -659,28 +742,30 @@
     private void CloseDiscard() { discardOpen = false; pendingNavigationUrl = null; }
     private void DiscardAndNavigate() { var url = pendingNavigationUrl ?? "/loeb"; discardOpen = false; pendingNavigationUrl = null; isDirty = false; Navigation.NavigateTo(url); }
 
+    private enum SetupStep
+    {
+        Level, PaceMethod, PaceValue, LongestRun, GoalDistance, GoalTime, Days, WorkoutPreferences,
+        EasyDay, LongDay, QualityDay, GoalDate, Review
+    }
+
+    private enum PaceMethod { FiveKilometers, ThirtyMinutes, Unknown }
+
     private sealed class SetupDraft
     {
         public RunningLevel Level { get; set; } = RunningLevel.Beginner;
-        public string WeeklyDistanceText { get; set; } = "";
+        public PaceMethod? Pace { get; set; }
         public string LongestRunText { get; set; } = "";
-        public bool TrainingBaseUncertain { get; set; }
-        public string RecentResultDistanceText { get; set; } = "";
-        public string? RecentResultMinutes { get; set; }
-        public string? RecentResultSeconds { get; set; }
+        public string? FiveKilometerMinutes { get; set; }
+        public string? FiveKilometerSeconds { get; set; }
         public string ThirtyMinuteDistanceText { get; set; } = "";
-        public bool HasPaceInput => !string.IsNullOrWhiteSpace(RecentResultDistanceText) ||
-            !string.IsNullOrWhiteSpace(RecentResultMinutes) || !string.IsNullOrWhiteSpace(RecentResultSeconds) ||
-            !string.IsNullOrWhiteSpace(ThirtyMinuteDistanceText);
         public string? GoalMinutes { get; set; }
         public string? GoalSeconds { get; set; }
         public string TargetDistanceText { get; set; } = "";
         public string TargetDateText { get; set; } = "";
-        public int WeeklyFrequency { get; set; } = 3;
+        public bool CustomizeWorkoutDays { get; set; }
         public HashSet<DayOfWeek> SelectedDays { get; } = [];
         public DayOfWeek? PreferredEasyDay { get; set; }
         public DayOfWeek? PreferredLongDay { get; set; }
         public DayOfWeek? PreferredQualityDay { get; set; }
-        public bool HasDayPreference => PreferredEasyDay.HasValue || PreferredLongDay.HasValue || PreferredQualityDay.HasValue;
     }
 }

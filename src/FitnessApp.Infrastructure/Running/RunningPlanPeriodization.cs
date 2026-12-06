@@ -78,12 +78,14 @@ internal static class RunningPlanPeriodization
             openingWeek = openingLong * Math.Min(daysPerWeek, 3);
         }
 
-        if ((input.Level is RunningLevel.Trained or RunningLevel.Experienced) &&
-            input.TrainingBaseUncertain is not true && input.RecentWeeklyDistanceKm is { } knownWeeklyLoad)
+        if ((input.Level is RunningLevel.Trained or RunningLevel.Experienced) && input.TrainingBaseUncertain is not true)
         {
-            // Keep a useful workload for established runners while bounding the adaptation of the event profile.
-            weeklyLimit = decimal.Clamp(knownWeeklyLoad * 0.9m, profile.Weekly, profile.EstablishedWeekly);
-            if (knownWeeklyLoad >= profile.Weekly * 0.95m &&
+            // A known long run can support a higher eventual peak. Keep the opening load conservative when weekly mileage is unknown.
+            var supportedWeek = input.RecentWeeklyDistanceKm ??
+                (input.RecentLongestRunKm ?? 0m) * RunningPlanFeasibility.LongRunWeekMultiplier(daysPerWeek);
+            var weeklyCeiling = input.RecentWeeklyDistanceKm.HasValue ? supportedWeek * 0.9m : supportedWeek;
+            weeklyLimit = decimal.Clamp(weeklyCeiling, profile.Weekly, profile.EstablishedWeekly);
+            if (supportedWeek >= profile.Weekly * 0.95m &&
                 input.RecentLongestRunKm is { } knownLongest && knownLongest >= profile.Long * 0.88m)
             {
                 var (_, slowerPace) = RunningPlanGenerator.PaceFor(RunningSessionKind.LongRun, input.Level,

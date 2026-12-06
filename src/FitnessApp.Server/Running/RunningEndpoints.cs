@@ -279,11 +279,11 @@ internal static class RunningEndpoints
         var message = $"Tidligste vurderede måldato er {date}.";
         if (assessment.NoSupportedPreparation)
         {
-            message = "Appen kan ikke planlægge nok træning frem mod distancen inden for et år med dit løbegrundlag og dine løbedage. Vælg et kortere delmål.";
+            message = "Appen kan ikke planlægge nok træning frem mod distancen inden for to år med dit løbegrundlag og dine løbedage. Vælg et kortere delmål.";
         }
         else if (assessment.RequiresStagedGoal)
         {
-            message += " Målet ligger uden for et års planlægning. Vælg et kortere delmål.";
+            message += " Vælg et kortere delmål for at bygge videre på dit løbegrundlag.";
         }
         else if (assessment.MinimumWeeklyFrequency is { } minimum)
         {
