@@ -78,6 +78,84 @@ async function expectStrength(page) {
   await expect(page.getByText('Mine programmer', { exact: true })).toBeVisible();
 }
 
+test('compare running progression by period and similar distance', async ({ page, evidence }) => {
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
+  const dateAgo = days => new Date(Date.parse(today) - days * 86_400_000).toISOString().slice(0, 10);
+  const title = page.getByRole('heading', { name: 'Løbeprogression', exact: true });
+
+  await evidence.step('Record synthetic manual runs and open progression from the home page', async () => {
+    await page.goto('/login');
+    const login = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/auth/login');
+    await submitLogin(page, adminEmail);
+    await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+    const { accessToken } = await (await login).json();
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    const runs = [
+      [1, 45, 9.5, 3040, 145],
+      [2, 10, 10.1, 3030, null],
+      [3, 5, 10.6, 3300, 148],
+    ];
+    for (const [number, age, distanceKm, durationSeconds, averageHeartRate] of runs) {
+      const saved = await page.request.post('/api/running/results/manual', {
+        headers, data: {
+          completionId: `594a67c7-4660-42bc-b53b-07b14a5f80c${number}`,
+          date: dateAgo(age), distanceKm, durationSeconds, averageHeartRate,
+        },
+      }).catch(() => {
+        // A transport error can include the Authorization request header.
+        throw new Error('Could not record a synthetic run for progression.');
+      });
+      expect(saved.ok()).toBe(true);
+    }
+
+    await page.getByRole('link', { name: 'Se løbeprogression' }).click();
+    await expect(title).toBeVisible();
+    const tabs = page.getByRole('navigation', { name: 'Progression', exact: true });
+    await tabs.getByRole('link', { name: 'Styrke', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Styrkeprogression', exact: true })).toBeVisible();
+    await tabs.getByRole('link', { name: 'Løb', exact: true }).click();
+    await expect(title).toBeVisible();
+  });
+
+  await evidence.step('Compare 10 km efforts and verify the graph omits a missing heart rate', async () => {
+    const distance = page.getByLabel('Sammenlign distance');
+    const period = page.getByLabel('Periode', { exact: true });
+    const summary = page.getByRole('region', { name: 'Periodens løb' });
+    const table = page.getByRole('table', { name: 'Resultater pr. tur' });
+    const chart = heading => page.locator('.strength-progression-chart')
+      .filter({ has: page.getByRole('heading', { name: heading, exact: true }) });
+    await distance.selectOption('10');
+    await expect(summary).toContainText('19,6 km');
+    await expect(summary).toContainText('1:41:10');
+    await expect(chart('Tempo').locator('circle')).toHaveCount(2);
+    await expect(chart('Gennemsnitspuls').locator('circle')).toHaveCount(1);
+    await expect(table.locator('tbody tr')).toHaveCount(2);
+    await expect(table.locator('tbody tr').first().getByRole('cell').last()).toHaveText('–');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+    await evidence.screenshot('running-progression-charts');
+    await table.scrollIntoViewIfNeeded();
+    await evidence.screenshot('running-progression-results');
+
+    await period.selectOption('30');
+    await expect(summary).toContainText('10,1 km');
+    await expect(table.locator('tbody tr')).toHaveCount(1);
+    await expect(chart('Gennemsnitspuls')).toContainText('Ingen målinger i perioden.');
+
+    await distance.selectOption('65');
+    await expect(page.getByText('Ingen ture matcher distancen i denne periode.')).toBeVisible();
+    await page.getByRole('button', { name: 'Vis alle distancer' }).click();
+    await expect(distance).toHaveValue('');
+    await expect(table.locator('tbody tr').first()).toBeVisible();
+  });
+
+  await evidence.step('Open progression from the running module', async () => {
+    await page.goto('/loeb');
+    await page.getByRole('link', { name: 'Se løbeprogression' }).click();
+    await expect(page).toHaveURL('/progression/loeb');
+    await expect(title).toBeVisible();
+  });
+});
+
 test('registration shows that administrator approval is pending', async ({ page, evidence }) => {
   const email = `new-${randomUUID()}@example.test`;
   await evidence.step('Submit a new registration through the login page', async () => {

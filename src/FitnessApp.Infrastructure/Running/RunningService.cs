@@ -46,6 +46,21 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
         return plan is null ? null : await MapPlanAsync(plan, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<RunningProgressionPoint>> GetProgressionAsync(string userId, int days,
+        CancellationToken cancellationToken)
+    {
+        var today = Today();
+        var from = today.AddDays(1 - days);
+        var runs = await db.RunningResults.AsNoTracking()
+            .Where(run => run.UserId == userId && run.Date >= from && run.Date <= today)
+            .OrderBy(run => run.Date).ThenBy(run => run.CreatedAtUtc).ThenBy(run => run.Id)
+            .Select(run => new { run.Date, run.DistanceKm, run.DurationSeconds, run.AverageHeartRate })
+            .ToListAsync(cancellationToken);
+
+        return runs.Select(run => new RunningProgressionPoint(run.Date, run.DistanceKm, run.DurationSeconds,
+            run.AverageHeartRate, Pace(run.DistanceKm, run.DurationSeconds))).ToArray();
+    }
+
     public RunningPlanAssessment? AssessPlan(string userId, RunningPlanInput input)
     {
         var today = Today();
