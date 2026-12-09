@@ -1,5 +1,6 @@
 using FitnessApp.Domain.Users;
 using FitnessApp.Domain.Nutrition;
+using FitnessApp.Domain.Goals;
 using FitnessApp.Domain.Settings;
 using FitnessApp.Domain.Running;
 using FitnessApp.Infrastructure.Nutrition;
@@ -42,6 +43,7 @@ public sealed class RegistrationMigrationTests
     private const string CompletedStrengthExerciseNoteMigration = "20261202195830_AddCompletedStrengthExerciseNote";
     private const string RunningPlanGoalProfileMigration = "20261202220609_AddRunningPlanGoalProfile";
     private const string RunningPlanWeekPreferencesMigration = "20261203094920_AddRunningPlanWeekPreferences";
+    private const string PersonalGoalsMigration = "20261208064032_AddPersonalGoals";
 
     [Fact]
     public async Task GoalProfileMigrationKeepsAnExistingPlanAndResult()
@@ -158,6 +160,41 @@ public sealed class RegistrationMigrationTests
     }
 
     [Fact]
+    public async Task PersonalGoalMigrationPreservesExistingAccountsAndGuardsPopulatedRollback()
+    {
+        var databasePath = NewDatabasePath();
+        try
+        {
+            await using var db = CreateContext(databasePath);
+            await db.GetService<IMigrator>().MigrateAsync(RunningPlanWeekPreferencesMigration);
+            var user = new ApplicationUser { Id = Guid.NewGuid().ToString(), UserName = "synthetic-goals@example.test" };
+            db.Users.Add(user);
+            await db.SaveChangesAsync();
+
+            await db.Database.MigrateAsync();
+            Assert.Empty(await db.PersonalGoals.ToArrayAsync());
+            Assert.Equal(user.Id, await db.Users.Select(account => account.Id).SingleAsync());
+            var goal = new PersonalGoal
+            {
+                UserId = user.Id, Id = Guid.NewGuid(), Title = "Syntetisk mål", DueDate = new DateOnly(2026, 12, 12),
+                Version = Guid.NewGuid()
+            };
+            db.PersonalGoals.Add(goal);
+            await db.SaveChangesAsync();
+
+            var failure = await Assert.ThrowsAsync<SqliteException>(
+                () => db.GetService<IMigrator>().MigrateAsync(RunningPlanWeekPreferencesMigration));
+            Assert.Contains("NoPersonalGoals", failure.Message);
+            Assert.Equal(goal.Id, await db.PersonalGoals.Select(saved => saved.Id).SingleAsync());
+            Assert.Contains(PersonalGoalsMigration, await db.Database.GetAppliedMigrationsAsync());
+        }
+        finally
+        {
+            DeleteDatabase(databasePath);
+        }
+    }
+
+    [Fact]
     public async Task LatestMigrationAppliesToEmptyDatabase()
     {
         var databasePath = NewDatabasePath();
@@ -176,7 +213,8 @@ public sealed class RegistrationMigrationTests
                     NutritionFoodAdditionReceiptsMigration, NutritionRecipeAdditionReceiptsMigration,
                     NutritionRecipeCreationReceiptsMigration, ScheduledNotificationsMigration, PersistentSessionsMigration, ThemePreferenceMigration, PrivateDiaryMigration,
                     StrengthExerciseCatalogMigration, ExpandStrengthExerciseCatalogMigration, StrengthExercisePhotosMigration,
-                    CompletedStrengthExerciseNoteMigration, RunningPlanGoalProfileMigration, RunningPlanWeekPreferencesMigration],
+                    CompletedStrengthExerciseNoteMigration, RunningPlanGoalProfileMigration, RunningPlanWeekPreferencesMigration,
+                    PersonalGoalsMigration],
                 await dbContext.Database.GetAppliedMigrationsAsync());
             var columns = await ReadUserColumnsAsync(databasePath);
             Assert.Contains("RegisteredAt", columns);

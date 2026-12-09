@@ -1,0 +1,116 @@
+@using System.Globalization
+@using FitnessApp.Client.Calendar
+@using FitnessApp.Client.Running
+@using FitnessApp.Contracts.Calendar
+@using FitnessApp.Contracts.Goals
+@inject GoalsClient Goals
+@inject CalendarClient Calendar
+
+<div class="home-focus-grid">
+    <section class="dashboard-card dashboard-card-accent home-focus-card" aria-labelledby="home-goals-title">
+        <h2 id="home-goals-title">Mine mål</h2>
+        <p class="home-focus-period">De næste 21 dage</p>
+        @if (goalsLoading)
+        {
+            <p role="status">Indlæser mål…</p>
+        }
+        else if (goalsError is not null)
+        {
+            <p role="alert">@goalsError</p>
+            <button type="button" class="button button-secondary" @onclick="LoadGoalsAsync">Prøv mål igen</button>
+        }
+        else if (goals.Count == 0)
+        {
+            <p>Du har ingen mål med dato de næste 21 dage.</p>
+        }
+        else
+        {
+            <ul class="home-focus-list">
+                @foreach (var goal in goals)
+                {
+                    <li @key="goal.Id"><GoalSummary Goal="goal" Today="today" /></li>
+                }
+            </ul>
+        }
+        <a class="button button-primary button-link" href="/maal">Se alle mål</a>
+    </section>
+
+    <section class="dashboard-card home-focus-card" aria-labelledby="home-training-title">
+        <h2 id="home-training-title">Kommende træning</h2>
+        <p class="home-focus-period">De næste 7 dage</p>
+        @if (trainingLoading)
+        {
+            <p role="status">Indlæser træning…</p>
+        }
+        else if (trainingError is not null)
+        {
+            <p role="alert">@trainingError</p>
+            <button type="button" class="button button-secondary" @onclick="LoadTrainingAsync">Prøv træning igen</button>
+        }
+        else if (training.Count == 0)
+        {
+            <p>Du har ingen træning planlagt i perioden.</p>
+        }
+        else
+        {
+            <ul class="home-focus-list">
+                @foreach (var activity in training)
+                {
+                    <li>
+                        <a class="home-training-link" href="@ActivityHref(activity)">
+                            <strong>@(activity.RunningKind is { } kind ? RunningPresentation.KindName(kind) : activity.Title)</strong>
+                            <span><time datetime="@activity.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)">@RunningPresentation.ShortDate(activity.Date)</time>
+                                · @(activity.Type == CalendarActivityType.Running ? "Løb" : "Styrke")</span>
+                        </a>
+                    </li>
+                }
+            </ul>
+        }
+        <a class="button button-secondary button-link" href="/kalender">Se kalender</a>
+    </section>
+</div>
+
+@code {
+    private readonly DateOnly today = RunningPresentation.CopenhagenToday;
+    private IReadOnlyList<PersonalGoalResponse> goals = [];
+    private IReadOnlyList<CalendarActivityResponse> training = [];
+    private bool goalsLoading = true;
+    private bool trainingLoading = true;
+    private string? goalsError;
+    private string? trainingError;
+
+    protected override Task OnInitializedAsync() => Task.WhenAll(LoadGoalsAsync(), LoadTrainingAsync());
+
+    private async Task LoadGoalsAsync()
+    {
+        goalsLoading = true;
+        goalsError = null;
+        var response = await Goals.ListAsync();
+        goals = response.Value?.Where(goal => goal.DueDate >= today && goal.DueDate <= today.AddDays(21))
+            .OrderBy(goal => goal.DueDate).ThenBy(goal => goal.Title).ToArray() ?? [];
+        goalsError = response.Error;
+        goalsLoading = false;
+    }
+
+    private async Task LoadTrainingAsync()
+    {
+        trainingLoading = true;
+        trainingError = null;
+        var response = await Calendar.GetRangeAsync(today, today.AddDays(6));
+        training = response.Value?.Activities
+            .Where(activity => activity.State is CalendarActivityState.Planned or CalendarActivityState.Started)
+            .OrderBy(activity => activity.Date).ThenBy(activity => activity.Title).Take(3).ToArray() ?? [];
+        trainingError = response.Error;
+        trainingLoading = false;
+    }
+
+    private static string ActivityHref(CalendarActivityResponse activity)
+    {
+        if (activity.RunningSessionId is { } sessionId)
+        {
+            return $"/loeb/plan/{sessionId}";
+        }
+
+        return activity.StrengthProgramId is { } programId ? $"/styrke/{programId}" : "/kalender";
+    }
+}

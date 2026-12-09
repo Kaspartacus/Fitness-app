@@ -1670,3 +1670,60 @@ button:focus-visible, a:focus-visible { outline-color: var(--color-focus); }
 .diary-dates li { padding-block: .6rem; border-bottom: 1px solid var(--color-page-border); }
 .diary-dates [aria-current="date"] { font-weight: 700; text-decoration: underline; }
 @media (max-width: 480px) { .diary-today { align-items: stretch; } .diary-today > button { width: 100%; } }
+
+.home-focus-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    gap: 1rem;
+    margin-top: 1.65rem;
+}
+
+.home-focus-card {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+    align-items: flex-start;
+}
+
+.home-focus-card p:not(.overline) { margin: .45rem 0 1rem; }
+.home-focus-card .home-focus-period { color: var(--color-text-muted); font-size: .85rem; }
+.home-focus-card > a.button { margin-top: auto; }
+.home-focus-card > button { margin-bottom: .75rem; }
+.home-focus-list { width: 100%; margin: 0 0 1rem; padding: 0; list-style: none; }
+.home-focus-list li { padding: .7rem 0; border-top: 1px solid var(--color-page-border); }
+.home-training-link { display: grid; gap: .22rem; color: var(--color-text); text-decoration: none; }
+.home-training-link:hover strong { text-decoration: underline; }
+.home-training-link span { color: var(--color-text-muted); font-size: .84rem; }
+.home-module-grid { margin-top: 1.25rem; }
+.home-module-grid .dashboard-card { min-height: 0; }
+
+.personal-goals-page { max-width: 46rem; }
+.personal-goals-page .strength-mobile-header { margin-bottom: 1.25rem; }
+.personal-goals-toolbar,.personal-goal-actions { display: flex; flex-wrap: wrap; gap: .55rem; }
+.personal-goals-toolbar { margin-bottom: 1rem; }
+.personal-goals-list { display: grid; gap: .75rem; }
+.personal-goal-card { display: grid; gap: .85rem; }
+
+.personal-goal-summary {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: .6rem;
+}
+
+.personal-goal-summary > div { min-width: 0; overflow-wrap: anywhere; }
+.personal-goal-summary .personal-goal-title { color: var(--color-text); }
+.personal-goal-summary p:not(.overline) { margin: .25rem 0 0; color: var(--color-text-muted); font-size: .84rem; }
+.personal-goal-status {
+    padding: .25rem .55rem;
+    border-radius: .55rem;
+    color: var(--color-info-text);
+    background: var(--color-info-bg);
+    font-size: .75rem;
+    white-space: nowrap;
+}
+.personal-goal-status.is-complete { color: var(--color-success-text); background: var(--color-success-bg); }
+.personal-goal-status.is-overdue { color: var(--color-warning-text); background: var(--color-warning-bg); }
+.personal-goal-form { display: grid; gap: .55rem; }
+.personal-goal-form > input { min-width: 0; width: 100%; margin-bottom: .25rem; }
