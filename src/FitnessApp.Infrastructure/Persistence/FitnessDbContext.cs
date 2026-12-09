@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using FitnessApp.Domain.Calendar;
+using FitnessApp.Domain.Goals;
 using FitnessApp.Domain.Running;
 using FitnessApp.Domain.Settings;
 using FitnessApp.Domain.Strength;
@@ -32,6 +33,7 @@ public sealed class FitnessDbContext(DbContextOptions<FitnessDbContext> options)
     public DbSet<RunningSession> RunningSessions => Set<RunningSession>();
     public DbSet<RunningResult> RunningResults => Set<RunningResult>();
     public DbSet<CalendarOccurrenceMove> CalendarOccurrenceMoves => Set<CalendarOccurrenceMove>();
+    public DbSet<PersonalGoal> PersonalGoals => Set<PersonalGoal>();
     public DbSet<FridaFood> FridaFoods => Set<FridaFood>();
     public DbSet<NutritionCustomFood> NutritionCustomFoods => Set<NutritionCustomFood>();
     public DbSet<FridaCatalogueRelease> FridaCatalogueReleases => Set<FridaCatalogueRelease>();
@@ -58,6 +60,16 @@ public sealed class FitnessDbContext(DbContextOptions<FitnessDbContext> options)
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+        builder.Entity<PersonalGoal>(entity =>
+        {
+            entity.HasKey(goal => new { goal.UserId, goal.Id });
+            entity.Property(goal => goal.UserId).HasMaxLength(450);
+            entity.Property(goal => goal.Title).HasMaxLength(PersonalGoal.TitleMaxLength).IsRequired();
+            entity.Property(goal => goal.Target).HasMaxLength(PersonalGoal.TargetMaxLength);
+            entity.Property(goal => goal.Version).IsConcurrencyToken();
+            entity.HasIndex(goal => new { goal.UserId, goal.DueDate });
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(goal => goal.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
         builder.Entity<DiaryEntry>(entity =>
         {
             entity.HasKey(x => new { x.UserId, x.Date });

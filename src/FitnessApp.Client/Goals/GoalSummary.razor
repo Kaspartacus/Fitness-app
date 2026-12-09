@@ -1,0 +1,26 @@
+@using System.Globalization
+@using FitnessApp.Client.Running
+@using FitnessApp.Contracts.Goals
+
+<div class="personal-goal-summary">
+    <div>
+        <strong class="personal-goal-title">@Goal.Title</strong>
+        <p><time datetime="@Goal.DueDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)">@RunningPresentation.DayMonthYear(Goal.DueDate)</time>
+            @if (Goal.Target is { } target)
+            {
+                <span> · @target</span>
+            }
+        </p>
+    </div>
+    <span class="personal-goal-status @StatusClass">@Status</span>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public PersonalGoalResponse Goal { get; set; } = null!;
+    [Parameter, EditorRequired] public DateOnly Today { get; set; }
+
+    private bool IsCompleted => Goal.CompletedAtUtc.HasValue;
+    private bool IsOverdue => Goal.DueDate < Today;
+    private string Status => IsCompleted ? "Gennemført" : IsOverdue ? "Overskredet" : "Åbent";
+    private string StatusClass => IsCompleted ? "is-complete" : IsOverdue ? "is-overdue" : "";
+}

@@ -1,6 +1,7 @@
 @page "/"
 @attribute [Authorize]
 @inject AuthenticationClient Authentication
+@using FitnessApp.Client.Goals
 
 <PageTitle>Hjem</PageTitle>
 
@@ -19,17 +20,13 @@
             <div>
                 <p class="overline">FitnessApp</p>
                 <h1 id="home-title">Hej, @user.DisplayName</h1>
-                <p>Velkommen tilbage.</p>
             </div>
             <ProfileSettingsLink />
         </header>
 
-        <section class="dashboard-grid" aria-label="Din konto">
-            <article class="dashboard-card">
-                <p class="overline">Konto</p>
-                <h2>Du er logget ind</h2>
-                <p>@user.Email</p>
-            </article>
+        <HomeFocus />
+
+        <section class="dashboard-grid home-module-grid" aria-label="Appens områder">
 
             <article class="dashboard-card">
                 <p class="overline">Træning</p>

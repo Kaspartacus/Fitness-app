@@ -61,6 +61,41 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                     b.ToTable("CalendarOccurrenceMoves");
                 });
 
+            modelBuilder.Entity("FitnessApp.Domain.Goals.PersonalGoal", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset?>("CompletedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly>("DueDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Target")
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("UserId", "Id");
+
+                    b.HasIndex("UserId", "DueDate");
+
+                    b.ToTable("PersonalGoals");
+                });
+
             modelBuilder.Entity("FitnessApp.Domain.Running.RunningPlan", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1684,6 +1719,15 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                 });
 
             modelBuilder.Entity("FitnessApp.Domain.Calendar.CalendarOccurrenceMove", b =>
+                {
+                    b.HasOne("FitnessApp.Infrastructure.Persistence.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FitnessApp.Domain.Goals.PersonalGoal", b =>
                 {
                     b.HasOne("FitnessApp.Infrastructure.Persistence.ApplicationUser", null)
                         .WithMany()
