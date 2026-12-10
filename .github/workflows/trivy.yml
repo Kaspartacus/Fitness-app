@@ -35,7 +35,15 @@ jobs:
       - name: Build current application image
         run: docker build --pull --tag "$IMAGE" .
 
-      - name: Scan tracked dependency files
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Generate the NuGet dependency lock files
+        run: dotnet restore FitnessApp.slnx --use-lock-file --disable-parallel
+
+      - name: Scan NuGet and npm dependency files
         id: dependencies
         run: trivy fs --scanners vuln --include-dev-deps --severity HIGH,CRITICAL --ignore-unfixed --no-progress --exit-code 1 .
 
