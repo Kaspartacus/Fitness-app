@@ -1,0 +1,44 @@
+name: Trivy vulnerability scan
+
+on:
+  push:
+    branches:
+      - '**'
+
+permissions:
+  contents: read
+
+jobs:
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TRIVY_VERSION: '0.77.0'
+      TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+      IMAGE: fitness-app:security-scan
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download and verify Trivy
+        run: |
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${archive}" \
+            --output "$RUNNER_TEMP/$archive"
+          printf '%s  %s\n' "$TRIVY_SHA256" "$RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Build current application image
+        run: docker build --pull --tag "$IMAGE" .
+
+      - name: Scan tracked dependency files
+        id: dependencies
+        run: trivy fs --scanners vuln --include-dev-deps --severity HIGH,CRITICAL --ignore-unfixed --no-progress --exit-code 1 .
+
+      - name: Scan application image
+        if: ${{ !cancelled() && (steps.dependencies.outcome == 'success' || steps.dependencies.outcome == 'failure') }}
+        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --no-progress --exit-code 1 "$IMAGE"
