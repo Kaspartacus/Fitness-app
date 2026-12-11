@@ -28,6 +28,7 @@ builder.Services.AddScoped<UserAdministrationClient>();
 builder.Services.AddScoped<FitnessApp.Client.Strength.StrengthProgramClient>();
 builder.Services.AddScoped<FitnessApp.Client.Running.RunningClient>();
 builder.Services.AddScoped<CalendarClient>();
+builder.Services.AddScoped<FitnessApp.Client.Goals.GoalsClient>();
 builder.Services.AddScoped<NutritionClient>();
 builder.Services.AddScoped<SettingsClient>();
 builder.Services.AddScoped<FitnessApp.Client.Diary.DiaryClient>();

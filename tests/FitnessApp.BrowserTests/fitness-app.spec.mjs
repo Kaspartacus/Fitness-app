@@ -156,6 +156,118 @@ test('compare running progression by period and similar distance', async ({ page
   });
 });
 
+test('manage personal goals and see the next three weeks on Home', async ({ page, evidence }) => {
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
+  const dateAfter = days => new Date(Date.parse(today) + days * 86_400_000).toISOString().slice(0, 10);
+  const management = page.getByRole('heading', { name: 'Mine mål', exact: true, level: 1 });
+  const upcoming = page.getByRole('region', { name: 'Kommende træning', exact: true });
+  const homeGoals = page.getByRole('region', { name: 'Mine mål', exact: true });
+  const goalCard = title => page.getByRole('article').filter({ hasText: title });
+
+  async function createGoal(title, dueDate, target) {
+    await page.getByRole('button', { name: 'Opret mål', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Opret mål' });
+    await dialog.getByLabel('Titel').fill(title);
+    await dialog.getByLabel('Måldato').fill(dueDate);
+    await dialog.getByLabel('Måltal (valgfrit)').fill(target);
+    await dialog.getByRole('button', { name: 'Gem mål' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(goalCard(title)).toBeVisible();
+  }
+
+  await evidence.step('Show an upcoming workout and an empty goals state on Home', async () => {
+    await page.goto('/login');
+    const login = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/auth/login');
+    await submitLogin(page, adminEmail);
+    await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+    const { accessToken } = await (await login).json();
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    let expectedTraining;
+    try {
+      const overviewResponse = await page.request.get('/api/running/overview', { headers });
+      expect(overviewResponse.ok()).toBe(true);
+      const { activePlan } = await overviewResponse.json();
+      const data = {
+        level: 2, thirtyMinuteDistanceKm: 5, recentWeeklyDistanceKm: 20, recentLongestRunKm: 9,
+        targetDistanceKm: 10, targetDate: dateAfter(60), weeklyFrequency: 3,
+        selectedDays: [0, 2, 4].map(days => new Date(dateAfter(days)).getUTCDay()),
+      };
+      const saved = activePlan
+        ? await page.request.put(`/api/running/plans/${activePlan.id}`, {
+          headers, data: { ...data, version: activePlan.version, replaceActivePlan: true },
+        })
+        : await page.request.post('/api/running/plans', { headers, data });
+      expect(saved.ok()).toBe(true);
+      const { sessions } = await saved.json();
+      expectedTraining = `/loeb/plan/${sessions[0].id}`;
+    } catch {
+      throw new Error('Could not prepare the synthetic training plan for Home.');
+    }
+    await page.reload();
+    await expect(homeGoals).toContainText('Du har ingen mål med dato de næste 21 dage.');
+    const trainingLink = upcoming.locator(`a[href="${expectedTraining}"]`);
+    await expect(trainingLink).toBeVisible();
+    await expect(trainingLink.locator('strong')).toHaveText(/Rolig tur|Lang tur|Tempotur|Intervaller/);
+    await homeGoals.getByRole('link', { name: 'Se alle mål' }).click();
+    await expect(management).toBeVisible();
+  });
+
+  await evidence.step('Create an upcoming and a later goal and verify the 21-day boundary on Home', async () => {
+    await createGoal('Løb 10 km', dateAfter(21), 'Under 52 minutter');
+    await createGoal('Gå en fjeldtur', dateAfter(22), '20 km');
+    await page.getByRole('link', { name: 'Tilbage til hjem' }).click();
+    await expect(homeGoals).toContainText('Løb 10 km');
+    await expect(homeGoals).toContainText('Åbent');
+    await expect(homeGoals).not.toContainText('Gå en fjeldtur');
+    await expect(upcoming.getByRole('link', { name: /Løb/ }).first()).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+    await evidence.screenshot('home-personal-goals');
+  });
+
+  await evidence.step('Keep unsaved edits after failure and show saved changes after reload', async () => {
+    await homeGoals.getByRole('link', { name: 'Se alle mål' }).click();
+    await goalCard('Løb 10 km').getByRole('button', { name: 'Redigér' }).click();
+    const edit = page.getByRole('dialog', { name: 'Redigér mål' });
+    await edit.getByLabel('Titel').fill('Løb 10 km sammen med en ven');
+    await edit.getByLabel('Måldato').fill(dateAfter(14));
+    await edit.getByLabel('Måltal (valgfrit)').fill('Under 50 minutter');
+    const url = '**/api/goals/*';
+    const unavailable = route => route.fulfill({ status: 503 });
+    await page.route(url, unavailable, { times: 1 });
+    await edit.getByRole('button', { name: 'Gem mål' }).click();
+    await expect(edit.getByRole('alert')).toBeVisible();
+    await expect(edit.getByLabel('Titel')).toHaveValue('Løb 10 km sammen med en ven');
+    await evidence.screenshot('personal-goal-save-retry');
+    await edit.getByRole('button', { name: 'Gem mål' }).click();
+    await expect(edit).toBeHidden();
+    await page.reload();
+    const updated = goalCard('Løb 10 km sammen med en ven');
+    await expect(updated).toContainText('Under 50 minutter');
+    await expect(updated.locator('time')).toHaveAttribute('datetime', dateAfter(14));
+    await updated.getByRole('button', { name: 'Markér gennemført' }).click();
+    await expect(updated).toContainText('Gennemført');
+    await evidence.screenshot('personal-goal-completed');
+    await page.getByRole('link', { name: 'Tilbage til hjem' }).click();
+    await expect(homeGoals).toContainText('Gennemført');
+  });
+
+  await evidence.step('Cancel deletion once and then remove both synthetic goals', async () => {
+    await homeGoals.getByRole('link', { name: 'Se alle mål' }).click();
+    for (const title of ['Løb 10 km sammen med en ven', 'Gå en fjeldtur']) {
+      const card = goalCard(title);
+      await card.getByRole('button', { name: 'Slet', exact: true }).click();
+      const remove = page.getByRole('alertdialog', { name: 'Slet mål?' });
+      await remove.getByRole('button', { name: 'Behold mål' }).click();
+      await expect(card).toBeVisible();
+      await card.getByRole('button', { name: 'Slet', exact: true }).click();
+      await remove.getByRole('button', { name: 'Slet mål' }).click();
+      await expect(card).toHaveCount(0);
+    }
+    await page.reload();
+    await expect(page.getByText('Du har endnu ingen personlige mål.')).toBeVisible();
+  });
+});
+
 test('earn a running week badge by completing the planned run', async ({ page, evidence }) => {
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
   const start = Date.parse(today);

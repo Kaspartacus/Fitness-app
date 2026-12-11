@@ -1,11 +1,13 @@
 using FitnessApp.Application.Authentication;
 using FitnessApp.Application.Calendar;
 using FitnessApp.Application.Email;
+using FitnessApp.Application.Goals;
 using FitnessApp.Application.Running;
 using FitnessApp.Application.Settings;
 using FitnessApp.Infrastructure.Authentication;
 using FitnessApp.Infrastructure.Calendar;
 using FitnessApp.Infrastructure.Email;
+using FitnessApp.Infrastructure.Goals;
 using FitnessApp.Infrastructure.Persistence;
 using FitnessApp.Infrastructure.Running;
 using FitnessApp.Infrastructure.Nutrition;
@@ -52,6 +54,7 @@ public static class DependencyInjection
 
         services.AddScoped<FitnessApp.Application.Strength.IStrengthProgramService, FitnessApp.Infrastructure.Strength.StrengthProgramService>();
         services.AddScoped<ICalendarService, CalendarService>();
+        services.AddScoped<IPersonalGoalService, PersonalGoalService>();
         services.AddScoped<IRunningService, RunningService>();
         services.AddScoped<INutritionService, NutritionService>();
         services.AddScoped<FridaImportService>();

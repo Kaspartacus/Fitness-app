@@ -1,0 +1,276 @@
+@page "/maal"
+@attribute [Authorize]
+@using FitnessApp.Client.Goals
+@using FitnessApp.Client.Running
+@using FitnessApp.Contracts.Goals
+@inject GoalsClient Goals
+
+<PageTitle>Mine mål</PageTitle>
+
+<main class="strength-app strength-with-bottom-nav personal-goals-page" aria-labelledby="personal-goals-title">
+    <header class="strength-mobile-header">
+        <a class="strength-icon-button" href="/" aria-label="Tilbage til hjem">←</a>
+        <div><h1 id="personal-goals-title">Mine mål</h1></div>
+        <ProfileSettingsLink />
+    </header>
+
+    @if (loading)
+    {
+        <p class="strength-feedback" role="status">Indlæser dine mål…</p>
+    }
+    else if (loadError is not null)
+    {
+        <section class="strength-status-card" role="alert">
+            <p>@loadError</p>
+            <button type="button" class="strength-secondary-button" @onclick="LoadAsync">Prøv igen</button>
+        </section>
+    }
+    else
+    {
+        <div class="personal-goals-toolbar">
+            <button type="button" class="strength-primary-button" disabled="@saving" @onclick="NewGoal">Opret mål</button>
+            @if (needsRefresh)
+            {
+                <button type="button" class="strength-secondary-button" disabled="@saving" @onclick="LoadAsync">Genindlæs mål</button>
+            }
+        </div>
+
+        @if (feedback is not null)
+        {
+            <p class="strength-feedback" role="status">@feedback</p>
+        }
+        @if (pageError is not null)
+        {
+            <p class="running-inline-error" role="alert">@pageError</p>
+        }
+
+        @if (goals.Count == 0)
+        {
+            <section class="strength-empty-compact">
+                <p>Du har endnu ingen personlige mål.</p>
+            </section>
+        }
+        else
+        {
+            <div class="personal-goals-list">
+                @foreach (var goal in goals.OrderBy(goal => goal.CompletedAtUtc.HasValue).ThenBy(goal => goal.DueDate).ThenBy(goal => goal.Title))
+                {
+                    <article @key="goal.Id" class="strength-editor-card personal-goal-card">
+                        <GoalSummary Goal="goal" Today="today" />
+                        <div class="personal-goal-actions">
+                            @if (!goal.CompletedAtUtc.HasValue)
+                            {
+                                <button type="button" class="strength-secondary-button" disabled="@saving" @onclick="() => CompleteAsync(goal)">Markér gennemført</button>
+                            }
+                            <button type="button" class="strength-outline-button" disabled="@saving" @onclick="() => EditGoal(goal)">Redigér</button>
+                            <button type="button" class="strength-quiet-button" disabled="@saving" @onclick="() => ConfirmDelete(goal)">Slet</button>
+                        </div>
+                    </article>
+                }
+            </div>
+        }
+    }
+
+    <ModalDialog IsOpen="@(draft is not null)" Title="@(draft?.Version.HasValue is true ? "Redigér mål" : "Opret mål")"
+                 InitialFocusSelector="#personal-goal-title-input" OnDismiss="CloseEditor"
+                 DismissOnBackdrop="@(!saving)" DismissOnEscape="@(!saving)" ShowCloseButton="@(!saving)">
+        @if (draft is { } form)
+        {
+            <form class="personal-goal-form" @onsubmit="SaveAsync" @onsubmit:preventDefault>
+                <label class="strength-input-label" for="personal-goal-title-input">Titel</label>
+                <input id="personal-goal-title-input" class="strength-input" @bind="form.Title" @bind:event="oninput"
+                       maxlength="100" required disabled="@saving" placeholder="Fx Løb 10 km" />
+
+                <label class="strength-input-label" for="personal-goal-date-input">Måldato</label>
+                <input type="date" id="personal-goal-date-input" class="strength-input" @bind="form.DueDate" required disabled="@saving" />
+
+                <label class="strength-input-label" for="personal-goal-target-input">Måltal (valgfrit)</label>
+                <input id="personal-goal-target-input" class="strength-input" @bind="form.Target" @bind:event="oninput"
+                       maxlength="80" disabled="@saving" placeholder="Fx 50 minutter" />
+
+                @if (dialogError is not null)
+                {
+                    <p class="running-inline-error" role="alert">@dialogError</p>
+                }
+                <div class="app-modal-actions">
+                    <button class="strength-primary-button" type="submit" disabled="@saving">@(saving ? "Gemmer…" : "Gem mål")</button>
+                </div>
+            </form>
+        }
+    </ModalDialog>
+
+    <ModalDialog IsOpen="@(deletion is not null)" Title="Slet mål?" Description="@deletion?.Title" Destructive="true"
+                 InitialFocusSelector="[data-goal-keep]" OnDismiss="CloseDelete"
+                 DismissOnBackdrop="@(!saving)" DismissOnEscape="@(!saving)" ShowCloseButton="@(!saving)">
+        @if (dialogError is not null && deletion is not null)
+        {
+            <p class="running-inline-error" role="alert">@dialogError</p>
+        }
+        <div class="app-modal-actions">
+            <button type="button" class="strength-quiet-button" data-goal-keep disabled="@saving" @onclick="CloseDelete">Behold mål</button>
+            <button type="button" class="strength-danger-button" disabled="@saving" @onclick="DeleteAsync">@(saving ? "Sletter…" : "Slet mål")</button>
+        </div>
+    </ModalDialog>
+
+    <StrengthBottomNavigation Active="home" />
+</main>
+
+@code {
+    private readonly DateOnly today = RunningPresentation.CopenhagenToday;
+    private List<PersonalGoalResponse> goals = [];
+    private GoalDraft? draft;
+    private PersonalGoalResponse? deletion;
+    private string? loadError;
+    private string? pageError;
+    private string? dialogError;
+    private string? feedback;
+    private bool loading = true;
+    private bool saving;
+    private bool needsRefresh;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        pageError = null;
+        var response = await Goals.ListAsync();
+        goals = response.Value ?? [];
+        loadError = response.Error;
+        needsRefresh = loadError is not null;
+        loading = false;
+    }
+
+    private void NewGoal()
+    {
+        dialogError = null;
+        draft = new GoalDraft { Id = Guid.NewGuid() };
+    }
+
+    private void EditGoal(PersonalGoalResponse goal)
+    {
+        dialogError = null;
+        draft = new GoalDraft
+        {
+            Id = goal.Id,
+            Version = goal.Version,
+            Title = goal.Title,
+            DueDate = goal.DueDate,
+            Target = goal.Target
+        };
+    }
+
+    private void CloseEditor()
+    {
+        draft = null;
+        dialogError = null;
+    }
+
+    private void ConfirmDelete(PersonalGoalResponse goal)
+    {
+        dialogError = null;
+        deletion = goal;
+    }
+
+    private void CloseDelete()
+    {
+        deletion = null;
+        dialogError = null;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (saving || draft is not { } form)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(form.Title) || form.DueDate is not { } dueDate)
+        {
+            dialogError = "Skriv en titel og vælg en måldato.";
+            return;
+        }
+
+        saving = true;
+        dialogError = null;
+        var result = form.Version is { } version
+            ? await Goals.UpdateAsync(form.Id, new UpdatePersonalGoalRequest(version, form.Title, dueDate, form.Target))
+            : await Goals.CreateAsync(new CreatePersonalGoalRequest(form.Id, form.Title, dueDate, form.Target));
+        saving = false;
+        if (result.Value is { } goal)
+        {
+            SaveToList(goal, "Målet er gemt.");
+            CloseEditor();
+        }
+        else
+        {
+            dialogError = result.Error ?? "Målet kunne ikke gemmes. Prøv igen.";
+            needsRefresh |= result.IsConflict;
+        }
+    }
+
+    private async Task CompleteAsync(PersonalGoalResponse goal)
+    {
+        if (saving)
+        {
+            return;
+        }
+
+        saving = true;
+        pageError = null;
+        feedback = null;
+        var result = await Goals.CompleteAsync(goal.Id, goal.Version);
+        saving = false;
+        if (result.Value is { } completed)
+        {
+            SaveToList(completed, "Målet er gennemført.");
+        }
+        else
+        {
+            pageError = result.Error ?? "Målet kunne ikke markeres. Prøv igen.";
+            needsRefresh |= result.IsConflict;
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (saving || deletion is not { } goal)
+        {
+            return;
+        }
+
+        saving = true;
+        dialogError = null;
+        var result = await Goals.DeleteAsync(goal.Id, goal.Version);
+        saving = false;
+        if (result.Error is null)
+        {
+            goals.RemoveAll(item => item.Id == goal.Id);
+            feedback = "Målet er slettet.";
+            pageError = null;
+            CloseDelete();
+        }
+        else
+        {
+            dialogError = result.Error;
+            needsRefresh |= result.IsConflict;
+        }
+    }
+
+    private void SaveToList(PersonalGoalResponse goal, string message)
+    {
+        goals.RemoveAll(item => item.Id == goal.Id);
+        goals.Add(goal);
+        pageError = null;
+        feedback = message;
+    }
+
+    private sealed class GoalDraft
+    {
+        public Guid Id { get; init; }
+        public Guid? Version { get; init; }
+        public string Title { get; set; } = "";
+        public DateOnly? DueDate { get; set; }
+        public string? Target { get; set; }
+    }
+}
