@@ -1,0 +1,41 @@
+name: Dependency inventory
+
+on:
+  push:
+    branches:
+      - '**'
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          check-latest: true
+
+      - name: Generate the dependency inventory
+        run: python3 scripts/dependency-inventory.py --output "$RUNNER_TEMP/fitness-app-dependencies.md"
+
+      - name: Upload the dependency inventory
+        uses: actions/upload-artifact@v7
+        with:
+          name: fitness-app-dependencies
+          path: ${{ runner.temp }}/fitness-app-dependencies.md
+          retention-days: 14
+          if-no-files-found: error
