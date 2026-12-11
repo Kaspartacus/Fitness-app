@@ -30,6 +30,10 @@ public sealed class RunningClient(IHttpClientFactory httpClientFactory)
         CancellationToken cancellationToken = default) =>
         SendAsync<RunningOverviewResponse>(HttpMethod.Get, "api/running/overview", cancellationToken: cancellationToken);
 
+    public Task<RunningClientResult<RunningWeekBadgeResponse>> GetWeekBadgeAsync(
+        CancellationToken cancellationToken = default) =>
+        SendAsync<RunningWeekBadgeResponse>(HttpMethod.Get, "api/running/week-badge", cancellationToken: cancellationToken);
+
     public Task<RunningClientResult<List<RunningProgressionPointResponse>>> GetProgressionAsync(
         int days, CancellationToken cancellationToken = default) =>
         SendAsync<List<RunningProgressionPointResponse>>(HttpMethod.Get,

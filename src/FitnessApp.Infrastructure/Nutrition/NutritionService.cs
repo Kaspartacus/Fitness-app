@@ -10,6 +10,7 @@ public sealed class NutritionService(FitnessDbContext db, TimeProvider timeProvi
 {
     private static readonly TimeZoneInfo CopenhagenTimeZone = FindCopenhagenTimeZone();
     private const string Attribution = "Data: DTU Fødevareinstituttet, Frida – Danmarks Fødevaredatabase, CC BY 4.0.";
+    private const int DailyStreakGoal = 3;
     private static readonly NutritionMealSlot[] Slots = Enum.GetValues<NutritionMealSlot>();
 
     public async Task<NutritionDayData> GetDayAsync(string userId, DateOnly date, CancellationToken cancellationToken)
@@ -20,6 +21,16 @@ public sealed class NutritionService(FitnessDbContext db, TimeProvider timeProvi
         var responses = Slots.Select(slot => new NutritionMealData(slot, SlotName(slot), meals.Where(meal => meal.Slot == slot)
             .SelectMany(meal => meal.Entries).OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).Select(Map).ToArray())).ToArray();
         return new NutritionDayData(date, Sum(responses.SelectMany(meal => meal.Entries)), target, responses, Attribution);
+    }
+
+    public async Task<NutritionStreakData> GetStreakAsync(string userId, CancellationToken cancellationToken)
+    {
+        var today = CopenhagenToday();
+        var loggedDays = await db.NutritionMeals.AsNoTracking()
+            .Where(meal => meal.UserId == userId && meal.Date <= today && meal.Entries.Any())
+            .Select(meal => meal.Date).Distinct().ToListAsync(cancellationToken);
+        var (current, longest, earnedOn) = ActivityStreak.Calculate(loggedDays, today, DailyStreakGoal);
+        return new NutritionStreakData(current, longest, DailyStreakGoal, earnedOn);
     }
 
     public async Task<FoodSearchPageData> SearchFoodsAsync(string userId, string query, int page, int pageSize, CancellationToken cancellationToken)
@@ -452,12 +463,9 @@ public sealed class NutritionService(FitnessDbContext db, TimeProvider timeProvi
     private static decimal? Scale(decimal? value, decimal grams) => value is null ? null : value * grams / 100m;
     private static bool ValidGrams(decimal grams) => grams is > 0 and <= 10000;
     private static bool IsValidSlot(NutritionMealSlot slot) => Enum.IsDefined(slot);
-    private bool IsValidDate(DateOnly date)
-    {
-        var localNow = TimeZoneInfo.ConvertTime(timeProvider.GetUtcNow(), CopenhagenTimeZone);
-        var today = DateOnly.FromDateTime(localNow.DateTime);
-        return date >= new DateOnly(2000, 1, 1) && date <= today.AddDays(366);
-    }
+    private DateOnly CopenhagenToday() => DateOnly.FromDateTime(
+        TimeZoneInfo.ConvertTime(timeProvider.GetUtcNow(), CopenhagenTimeZone).DateTime);
+    private bool IsValidDate(DateOnly date) => date >= new DateOnly(2000, 1, 1) && date <= CopenhagenToday().AddDays(366);
     private static string SlotName(NutritionMealSlot slot) => slot switch { NutritionMealSlot.Breakfast => "Morgenmad", NutritionMealSlot.MorningSnack => "Mellemmåltid · Formiddag", NutritionMealSlot.Lunch => "Frokost", NutritionMealSlot.AfternoonSnack => "Mellemmåltid · Eftermiddag", NutritionMealSlot.Dinner => "Aftensmad", NutritionMealSlot.EveningSnack => "Mellemmåltid · Aften", _ => throw new ArgumentOutOfRangeException(nameof(slot)) };
     public static string Normalize(string value) => (value ?? string.Empty).Trim().ToLowerInvariant().Replace("æ", "ae").Replace("ø", "oe").Replace("å", "aa");
     private static string EscapeLikeTerm(string term) => term.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");

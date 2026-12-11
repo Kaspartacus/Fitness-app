@@ -901,9 +901,17 @@ a:focus-visible {
 .strength-overview-actions { display: flex; flex-wrap: wrap; gap: 0.65rem; margin-bottom: 1.5rem; }
 .strength-milestones-grid { display: grid; gap: 1rem; }
 .strength-milestone { min-width: 0; align-content: start; }
-.strength-milestone-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
-.strength-milestone-heading h2 { margin: 0; }
+.strength-milestone-heading {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: 1fr 1fr;
+    justify-items: start;
+    column-gap: 1rem;
+    row-gap: 0.35rem;
+}
+.strength-milestone-heading h2 { align-self: end; margin: 0; line-height: 1.17; }
 .strength-milestone-status {
+    align-self: start;
     padding: 0.3rem 0.55rem;
     border-radius: 2rem;
     background: var(--strength-raised);
@@ -913,6 +921,61 @@ a:focus-visible {
 }
 .strength-milestone.is-earned { border-color: var(--color-success-border); }
 .strength-milestone.is-earned .strength-milestone-status { background: var(--color-success-bg); color: var(--color-success-text); }
+.achievement-emblem {
+    --emblem-highlight: #c8d4e4;
+    --emblem-metal: #748193;
+    --emblem-shadow: #394654;
+    --emblem-ink: #e6edf6;
+    --emblem-outline: polygon(50% 0, 92% 20%, 100% 39%, 90% 76%, 50% 100%, 10% 76%, 0 39%, 8% 20%);
+    display: grid;
+    grid-row: 1 / span 2;
+    align-self: center;
+    place-items: center;
+    position: relative;
+    isolation: isolate;
+    width: clamp(4.5rem, 19vw, 5.5rem);
+    aspect-ratio: 1 / 1.07;
+    color: var(--emblem-ink);
+    filter: drop-shadow(0 0.4rem 0.5rem #0005);
+}
+.achievement-emblem.is-unlocked { filter: drop-shadow(0 0.4rem 0.5rem #0005) drop-shadow(0 0 0.65rem color-mix(in srgb, var(--emblem-metal) 35%, transparent)); }
+.achievement-emblem::before,
+.achievement-emblem-face {
+    position: absolute;
+    clip-path: var(--emblem-outline);
+}
+.achievement-emblem::before {
+    content: "";
+    inset: 0;
+    background: linear-gradient(147deg, var(--emblem-highlight), var(--emblem-metal) 43%, var(--emblem-shadow) 55%, var(--emblem-highlight));
+}
+.achievement-emblem-face {
+    inset: 6%;
+    display: grid;
+    place-items: center;
+    background:
+        repeating-linear-gradient(130deg, #fff0 0 0.45rem, #fff1 0.45rem 0.5rem),
+        radial-gradient(ellipse at 32% 14%, var(--emblem-metal), var(--emblem-shadow) 67%);
+}
+.achievement-emblem-glyph {
+    position: relative;
+    display: block;
+    width: 52%;
+    aspect-ratio: 1;
+    background: currentcolor;
+    clip-path: var(--emblem-glyph);
+    filter: drop-shadow(0 0.12rem 0.1rem #0005);
+}
+.achievement-emblem--streak { --emblem-glyph: polygon(49% 0, 11% 57%, 45% 57%, 35% 100%, 91% 36%, 55% 36%, 68% 0); }
+.achievement-emblem--running { --emblem-glyph: polygon(14% 5%, 87% 5%, 72% 29%, 87% 52%, 28% 52%, 28% 95%, 14% 95%); }
+.achievement-emblem--nutrition { --emblem-glyph: polygon(88% 7%, 90% 28%, 84% 54%, 72% 72%, 56% 80%, 33% 79%, 14% 94%, 9% 85%, 24% 72%, 22% 54%, 29% 35%, 46% 20%, 68% 12%); }
+.achievement-emblem--record { --emblem-glyph: polygon(50% 0, 64% 33%, 100% 38%, 74% 63%, 80% 100%, 50% 82%, 20% 100%, 26% 63%, 0 38%, 36% 33%); }
+.achievement-emblem--volume { --emblem-glyph: polygon(6% 25%, 18% 25%, 18% 14%, 35% 14%, 35% 43%, 65% 43%, 65% 14%, 82% 14%, 82% 25%, 94% 25%, 94% 75%, 82% 75%, 82% 86%, 65% 86%, 65% 57%, 35% 57%, 35% 86%, 18% 86%, 18% 75%, 6% 75%); }
+.achievement-emblem--streak.is-unlocked { --emblem-highlight: #e5c4ff; --emblem-metal: #9e6ade; --emblem-shadow: #3f236d; --emblem-ink: #f5e9ff; }
+.achievement-emblem--running.is-unlocked { --emblem-highlight: #ffcbac; --emblem-metal: #ec825b; --emblem-shadow: #772820; --emblem-ink: #fff1dc; }
+.achievement-emblem--nutrition.is-unlocked { --emblem-highlight: #c2ffdf; --emblem-metal: #56ce9e; --emblem-shadow: #135c4b; --emblem-ink: #ecfff2; }
+.achievement-emblem--record.is-unlocked { --emblem-highlight: #fff0bd; --emblem-metal: #e9b65b; --emblem-shadow: #75411a; --emblem-ink: #fff5d5; }
+.achievement-emblem--volume.is-unlocked { --emblem-highlight: #beeaff; --emblem-metal: #61afd9; --emblem-shadow: #22527d; --emblem-ink: #e4faff; }
 .strength-milestone-progress progress { width: 100%; accent-color: var(--color-chart-primary); }
 .strength-milestone-progress p { margin: 0.25rem 0 0; }
 .strength-milestone-progress strong { color: var(--strength-text); }
@@ -936,7 +999,7 @@ a:focus-visible {
 .strength-progression-period { max-width: 20rem; margin-bottom: 1rem; }
 .progression-navigation { display: flex; gap: .6rem; margin-bottom: 1rem; }
 .progression-navigation .active { border-color: var(--color-selected-border); background: var(--color-selected-bg); }
-.running-progression-link { margin-bottom: 1rem; }
+.running-overview-links { display: flex; flex-wrap: wrap; gap: .55rem; margin-bottom: 1rem; }
 .running-progression-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
 .running-progression-filters select { min-width: 0; width: 100%; }
 .running-progression-summary { margin: 1rem 0; }

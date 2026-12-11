@@ -1,0 +1,80 @@
+@page "/kost/milepaele"
+@attribute [Authorize]
+@using System.Globalization
+@using FitnessApp.Client.Nutrition
+@using FitnessApp.Client.Running
+@using FitnessApp.Contracts.Nutrition
+@inject NutritionClient Nutrition
+
+<PageTitle>Kostbadges</PageTitle>
+
+<main class="strength-app strength-with-bottom-nav" aria-labelledby="nutrition-badges-title">
+    <header class="strength-back-header">
+        <a href="/kost" class="strength-icon-button" aria-label="Tilbage til kost">←</a>
+        <div><h1 id="nutrition-badges-title">Kostbadges</h1></div>
+        <span class="strength-header-spacer"></span>
+    </header>
+
+    @if (loading)
+    {
+        <p class="strength-feedback" role="status">Indlæser dit kostbadge…</p>
+    }
+    else if (error is not null)
+    {
+        <section class="strength-status-card" role="alert">
+            <p>@error</p>
+            <button type="button" class="strength-secondary-button" @onclick="LoadAsync">Prøv igen</button>
+        </section>
+    }
+    else if (streak is { } badge)
+    {
+        <article class="strength-editor-card strength-milestone @(badge.EarnedOn.HasValue ? "is-earned" : null)"
+                 aria-labelledby="nutrition-streak-badge">
+            <div class="strength-milestone-heading">
+                <AchievementEmblem Symbol="nutrition" Earned="@badge.EarnedOn.HasValue" />
+                <h2 id="nutrition-streak-badge">Daglig koststreak</h2>
+                <span class="strength-milestone-status">@(badge.EarnedOn.HasValue ? "Optjent" : "Undervejs")</span>
+            </div>
+            <p>Registrér mindst én madvare eller ét måltid om dagen i @badge.GoalDays dage i træk.</p>
+            <div class="strength-milestone-progress">
+                <progress max="@badge.GoalDays" value="@Math.Min(badge.CurrentDays, badge.GoalDays)" aria-label="Fremskridt mod kostbadge"></progress>
+                @if (badge.EarnedOn.HasValue)
+                {
+                    <p><strong>@DayCount(badge.CurrentDays) i træk</strong></p>
+                }
+                else
+                {
+                    <p><strong>@badge.CurrentDays af @badge.GoalDays dage i træk</strong></p>
+                }
+                <p>Længste streak er @DayCount(badge.LongestDays).</p>
+            </div>
+            @if (badge.EarnedOn is { } earnedDate)
+            {
+                <p>Optjent <time datetime="@earnedDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)">@RunningPresentation.DayMonthYear(earnedDate)</time>.</p>
+            }
+            <p>Sletter du den sidste registrering på en dag, kan det ændre din streak og dit badge.</p>
+        </article>
+    }
+
+    <StrengthBottomNavigation Active="nutrition" />
+</main>
+
+@code {
+    private NutritionStreakResponse? streak;
+    private string? error;
+    private bool loading;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        error = null;
+        var result = await Nutrition.GetMilestonesAsync();
+        streak = result.Value;
+        error = result.Error;
+        loading = false;
+    }
+
+    private static string DayCount(int days) => days == 1 ? "1 dag" : $"{days} dage";
+}

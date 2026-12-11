@@ -15,6 +15,7 @@ internal static class RunningEndpoints
         var group = app.MapGroup("/api/running").RequireAuthorization();
 
         group.MapGet("/overview", GetOverviewAsync);
+        group.MapGet("/week-badge", GetWeekBadgeAsync);
         group.MapGet("/progression", GetProgressionAsync);
         group.MapGet("/plans/{planId:guid}", GetPlanAsync);
         group.MapPost("/plans/assessment", AssessPlan);
@@ -37,6 +38,13 @@ internal static class RunningEndpoints
         IRunningService service,
         CancellationToken cancellationToken) =>
         Results.Ok(Map(await service.GetOverviewAsync(Owner(user), cancellationToken)));
+
+    private static async Task<IResult> GetWeekBadgeAsync(ClaimsPrincipal user, IRunningService service,
+        CancellationToken cancellationToken)
+    {
+        var badge = await service.GetWeekBadgeAsync(Owner(user), cancellationToken);
+        return Results.Ok(new RunningWeekBadgeResponse(badge.WeekStart, badge.Planned, badge.Completed, badge.EarnedOn));
+    }
 
     private static async Task<IResult> GetProgressionAsync(int days, ClaimsPrincipal user, IRunningService service,
         CancellationToken cancellationToken)
