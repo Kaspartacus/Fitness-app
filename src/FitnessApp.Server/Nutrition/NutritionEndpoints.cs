@@ -12,6 +12,7 @@ internal static class NutritionEndpoints
     {
         var group = app.MapGroup("/api/nutrition").RequireAuthorization();
         group.MapGet("/days/{date}", GetDayAsync);
+        group.MapGet("/milestones", GetMilestonesAsync);
         group.MapGet("/foods", SearchFoodsAsync);
         group.MapPost("/foods/custom", CreateCustomFoodAsync);
         group.MapPost("/entries", AddFoodAsync);
@@ -25,6 +26,13 @@ internal static class NutritionEndpoints
 
     private static async Task<IResult> GetDayAsync(string date, ClaimsPrincipal user, INutritionService service, CancellationToken ct) =>
         DateOnly.TryParseExact(date, "yyyy-MM-dd", out var day) ? Results.Ok(await service.GetDayAsync(Owner(user), day, ct)) : Invalid("Dato", "Angiv datoen på formen ÅÅÅÅ-MM-DD.");
+
+    private static async Task<IResult> GetMilestonesAsync(ClaimsPrincipal user, INutritionService service, CancellationToken ct)
+    {
+        var streak = await service.GetStreakAsync(Owner(user), ct);
+        return Results.Ok(new NutritionStreakResponse(streak.CurrentDays, streak.LongestDays, streak.GoalDays, streak.EarnedOn));
+    }
+
     private static async Task<IResult> SearchFoodsAsync(string? query, int page, int pageSize, ClaimsPrincipal user, INutritionService service, CancellationToken ct) => Results.Ok(await service.SearchFoodsAsync(Owner(user), query ?? string.Empty, page, pageSize, ct));
     private static async Task<IResult> CreateCustomFoodAsync(CreateCustomNutritionFoodRequest? request, ClaimsPrincipal user, INutritionService service, CancellationToken ct)
     {

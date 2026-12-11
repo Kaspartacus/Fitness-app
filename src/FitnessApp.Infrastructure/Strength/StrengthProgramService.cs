@@ -45,30 +45,10 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
             return exercise.Days.Skip(1).FirstOrDefault(day => RecordMeasurement(day) > baseline)?.Date;
         }).Min();
 
-        var streak = CalculateStreak(history.SelectMany(exercise => exercise.Days).Select(day => day.Date),
-            CopenhagenDate(now));
+        var (current, longest, earnedOn) = ActivityStreak.Calculate(
+            history.SelectMany(exercise => exercise.Days).Select(day => day.Date), CopenhagenDate(now), DailyStreakGoal);
+        var streak = new StrengthStreakData(current, longest, DailyStreakGoal, earnedOn);
         return new StrengthMilestonesData(volume, VolumeMilestoneKg, volumeEarnedOn, history.Count > 0, recordEarnedOn, streak);
-    }
-
-    private static StrengthStreakData CalculateStreak(IEnumerable<DateOnly> trainingDays, DateOnly today)
-    {
-        DateOnly? previousDay = null;
-        DateOnly? earnedOn = null;
-        var run = 0;
-        var longest = 0;
-        foreach (var day in trainingDays.Distinct().Order())
-        {
-            run = previousDay is { } previous && day.DayNumber - previous.DayNumber == 1 ? run + 1 : 1;
-            longest = Math.Max(longest, run);
-            if (run == DailyStreakGoal)
-            {
-                earnedOn ??= day;
-            }
-            previousDay = day;
-        }
-
-        var current = previousDay is { } lastDay && today.DayNumber - lastDay.DayNumber <= 1 ? run : 0;
-        return new StrengthStreakData(current, longest, DailyStreakGoal, earnedOn);
     }
 
     private static decimal RecordMeasurement(StrengthProgressionDayData day) =>

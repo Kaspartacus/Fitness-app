@@ -8,6 +8,8 @@ namespace FitnessApp.Client.Nutrition;
 public sealed class NutritionClient(IHttpClientFactory clients)
 {
     private HttpClient Client => clients.CreateClient(FitnessApp.Client.Authentication.AuthenticationClient.ClientName);
+    public Task<NutritionClientResult<NutritionStreakResponse>> GetMilestonesAsync() =>
+        SendAsync<NutritionStreakResponse>(Client.GetAsync("api/nutrition/milestones"), CancellationToken.None);
     public async Task<NutritionClientResult<NutritionDayResponse>> GetDayAsync(DateOnly date, CancellationToken ct) => await SendAsync<NutritionDayResponse>(Client.GetAsync($"api/nutrition/days/{date:yyyy-MM-dd}", ct), ct);
     public async Task<NutritionClientResult<FoodSearchPageResponse>> SearchAsync(string query, int page, CancellationToken ct) => await SendAsync<FoodSearchPageResponse>(Client.GetAsync($"api/nutrition/foods?query={Uri.EscapeDataString(query)}&page={page}&pageSize=20", ct), ct);
     public async Task<NutritionClientResult<FoodSearchResponse>> CreateCustomFoodAsync(CreateCustomNutritionFoodRequest request, CancellationToken ct) => await SendAsync<FoodSearchResponse>(Client.PostAsJsonAsync("api/nutrition/foods/custom", request, ct), ct);

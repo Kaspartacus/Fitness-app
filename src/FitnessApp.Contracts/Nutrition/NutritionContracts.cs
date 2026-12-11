@@ -1,5 +1,7 @@
 namespace FitnessApp.Contracts.Nutrition;
 
+public sealed record NutritionStreakResponse(int CurrentDays, int LongestDays, int GoalDays, DateOnly? EarnedOn);
+
 public enum NutritionMealSlot
 {
     Breakfast,

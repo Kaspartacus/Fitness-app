@@ -7,8 +7,10 @@ using FitnessApp.Contracts.Authentication;
 using FitnessApp.Contracts.Calendar;
 using FitnessApp.Contracts.Running;
 using FitnessApp.Domain.Users;
+using FitnessApp.Infrastructure.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using CalendarApp = FitnessApp.Application.Calendar;
+using CalendarDomain = FitnessApp.Domain.Calendar;
 using RunningApp = FitnessApp.Application.Running;
 using RunningDomain = FitnessApp.Domain.Running;
 
@@ -19,6 +21,93 @@ public sealed class RunningPlanAssessmentTests
     private const string Plans = "/api/running/plans";
     private const string Assessment = Plans + "/assessment";
     private const string Progression = "/api/running/progression";
+    private const string WeekBadge = "/api/running/week-badge";
+
+    [Fact]
+    public async Task WeekBadgeCountsOwnedSessionsOnEffectiveDatesAndRecomputesAfterCorrectionsAndDeletion()
+    {
+        var clock = new FixedClock();
+        using var factory = new AuthWebApplicationFactory(timeProvider: clock);
+        await factory.InitializeDatabaseAsync();
+        var user = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        using var owner = await LoginAsync(factory, user.Email!);
+        using var other = await LoginAsync(factory);
+        using var guest = factory.CreateHttpsClient();
+        var monday = clock.Today.AddDays(-(((int)clock.Today.DayOfWeek + 6) % 7));
+        var lastMonday = monday.AddDays(-7);
+        var planId = Guid.NewGuid();
+        var version = Guid.NewGuid();
+        var now = clock.GetUtcNow().UtcDateTime;
+        var plan = new RunningDomain.RunningPlan
+        {
+            Id = planId, UserId = user.Id, Version = version, IsActive = true, CreatedAtUtc = now.AddDays(-15),
+            WeeklyFrequency = 2, TargetDate = monday.AddDays(35), TargetDistanceKm = 5m,
+            ThirtyMinuteDistanceKm = 5m, Level = RunningDomain.RunningLevel.Trained
+        };
+        var dates = new[] { lastMonday, lastMonday.AddDays(6), monday, monday.AddDays(8) };
+        plan.Sessions.AddRange(dates.Select((day, index) => new RunningDomain.RunningSession
+        {
+            Id = Guid.NewGuid(), PlanId = planId, Position = index, Date = day, Kind = RunningDomain.RunningSessionKind.Easy,
+            PlannedDistanceKm = 5m, PaceMinSecondsPerKm = 300, PaceMaxSecondsPerKm = 350
+        }));
+        var savedResults = plan.Sessions.Take(3).Select(session => new RunningDomain.RunningResult
+        {
+            Id = Guid.NewGuid(), UserId = user.Id, CompletionId = Guid.NewGuid(), SessionId = session.Id,
+            Date = session.Date, DistanceKm = 5m, DurationSeconds = 1500, Version = Guid.NewGuid(),
+            CreatedAtUtc = now, UpdatedAtUtc = now
+        }).ToArray();
+        var earlierSunday = savedResults[1];
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+            db.RunningPlans.Add(plan);
+            db.RunningResults.AddRange(savedResults);
+            var moved = plan.Sessions[3];
+            db.CalendarOccurrenceMoves.Add(new CalendarDomain.CalendarOccurrenceMove
+            {
+                Id = Guid.NewGuid(), UserId = user.Id, Kind = CalendarDomain.CalendarOccurrenceKind.Running,
+                ScopeId = planId, SourceId = moved.Id, OriginalDate = moved.Date, TargetDate = monday.AddDays(4),
+                CreatedAtUtc = now, UpdatedAtUtc = now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var denied = await guest.GetAsync(WeekBadge);
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        Assert.Equal(new RunningWeekBadgeResponse(monday, 0, 0, null),
+            await other.GetFromJsonAsync<RunningWeekBadgeResponse>(WeekBadge));
+        using var initial = await owner.GetAsync(WeekBadge);
+        Assert.True(initial.Headers.CacheControl?.NoStore);
+        Assert.Equal(new RunningWeekBadgeResponse(monday, 2, 1, lastMonday.AddDays(6)),
+            await initial.Content.ReadFromJsonAsync<RunningWeekBadgeResponse>());
+
+        using var changed = await owner.PutAsJsonAsync($"/api/running/results/{earlierSunday.Id}",
+            new UpdateRunningResultRequest
+            {
+                Version = earlierSunday.Version, Date = lastMonday.AddDays(-1), DistanceKm = 5m, DurationSeconds = 1500
+            });
+        Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
+        Assert.Equal(new RunningWeekBadgeResponse(monday, 2, 1, null),
+            await owner.GetFromJsonAsync<RunningWeekBadgeResponse>(WeekBadge));
+
+        var completeUrl = $"/api/running/sessions/{plan.Sessions[3].Id}/complete";
+        var completion = new CompleteRunningSessionRequest
+        {
+            CompletionId = Guid.NewGuid(), Date = clock.Today, DistanceKm = 3m, DurationSeconds = 900
+        };
+        using var first = await owner.PostAsJsonAsync(completeUrl, completion);
+        using var retry = await owner.PostAsJsonAsync(completeUrl, completion);
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, retry.StatusCode);
+        Assert.Equal(new RunningWeekBadgeResponse(monday, 2, 2, clock.Today),
+            await owner.GetFromJsonAsync<RunningWeekBadgeResponse>(WeekBadge));
+
+        using var deleted = await owner.DeleteAsync($"{Plans}/{planId}?version={version}");
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        Assert.Equal(new RunningWeekBadgeResponse(monday, 0, 0, null),
+            await owner.GetFromJsonAsync<RunningWeekBadgeResponse>(WeekBadge));
+        Assert.NotNull(await owner.GetFromJsonAsync<RunningResultResponse>($"/api/running/results/{earlierSunday.Id}"));
+    }
 
     [Fact]
     public async Task RunningProgressionUsesTheOwnersDatedResultsAndKeepsMissingMeasurementsNull()
@@ -933,9 +1022,14 @@ public sealed class RunningPlanAssessmentTests
     private static async Task<HttpClient> LoginAsync(AuthWebApplicationFactory factory)
     {
         var user = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        return await LoginAsync(factory, user.Email!);
+    }
+
+    private static async Task<HttpClient> LoginAsync(AuthWebApplicationFactory factory, string email)
+    {
         var client = factory.CreateHttpsClient();
         using var response = await client.PostAsJsonAsync("/api/auth/login",
-            new LoginRequest { Email = user.Email!, Password = factory.ValidPassword });
+            new LoginRequest { Email = email, Password = factory.ValidPassword });
         response.EnsureSuccessStatusCode();
         var login = (await response.Content.ReadFromJsonAsync<LoginResponse>())!;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.AccessToken);

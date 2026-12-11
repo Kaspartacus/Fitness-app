@@ -8,7 +8,7 @@ x-log-limits: &log-limits
 
 services:
   loki:
-    image: grafana/loki:3.7.8
+    image: grafana/loki:3.7.11
     command: ["-config.file=/etc/loki/config.yaml"]
     volumes:
       - ./loki.yaml:/etc/loki/config.yaml:ro
@@ -21,7 +21,7 @@ services:
     security_opt: [no-new-privileges:true]
 
   alloy:
-    image: grafana/alloy:v1.20.1
+    image: grafana/alloy:v1.22.1
     command: [run, /etc/alloy/config.alloy, "--storage.path=/var/lib/alloy/data", "--server.http.listen-addr=127.0.0.1:12345"]
     volumes:
       - ./config.alloy:/etc/alloy/config.alloy:ro
@@ -35,7 +35,7 @@ services:
     security_opt: [no-new-privileges:true]
 
   grafana:
-    image: grafana/grafana:13.2.4
+    image: grafana/grafana:13.2.8
     ports: ["127.0.0.1:3000:3000"]
     environment:
       GF_SECURITY_ADMIN_USER: operator

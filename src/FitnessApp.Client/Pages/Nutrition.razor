@@ -19,6 +19,10 @@
         </div>
     </header>
 
+    <div class="strength-overview-actions">
+        <a class="strength-outline-button" href="/kost/milepaele">Se kostbadges</a>
+    </div>
+
     <div class="calendar-week-controls" role="group" aria-label="Skift dag">
         <button class="running-calendar-control" type="button" @onclick="PreviousDay" aria-label="Forrige dag" title="Forrige dag"
                 disabled="@(busy || SelectedDate == DateOnly.MinValue)">‹</button>

@@ -89,6 +89,8 @@ public sealed record RunningResultData(
 public sealed record RunningProgressionPoint(
     DateOnly Date, decimal? DistanceKm, int? DurationSeconds, int? AverageHeartRate, int? PaceSecondsPerKm);
 
+public sealed record RunningWeekBadgeData(DateOnly WeekStart, int Planned, int Completed, DateOnly? EarnedOn);
+
 public sealed record RunningSessionData(
     Guid Id,
     Guid PlanId,
@@ -140,6 +142,7 @@ public sealed record RunningSessionListResult(RunningStatus Status, IReadOnlyLis
 public interface IRunningService
 {
     Task<RunningOverviewData> GetOverviewAsync(string userId, CancellationToken cancellationToken);
+    Task<RunningWeekBadgeData> GetWeekBadgeAsync(string userId, CancellationToken cancellationToken);
     Task<IReadOnlyList<RunningProgressionPoint>> GetProgressionAsync(string userId, int days,
         CancellationToken cancellationToken);
     Task<RunningPlanData?> GetPlanAsync(string userId, Guid planId, CancellationToken cancellationToken);

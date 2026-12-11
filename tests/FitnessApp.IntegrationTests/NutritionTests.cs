@@ -16,6 +16,48 @@ namespace FitnessApp.IntegrationTests;
 public sealed class NutritionTests
 {
     [Fact]
+    public async Task NutritionStreakCountsOnlyPrivateLoggedDaysUpToTodayAndRecalculatesAfterDeletion()
+    {
+        const string endpoint = "/api/nutrition/milestones";
+        var clock = new NutritionClock { Now = DateTimeOffset.UtcNow };
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(clock.Now,
+            TimeZoneInfo.FindSystemTimeZoneById("Europe/Copenhagen")).DateTime);
+        using var factory = new AuthWebApplicationFactory(timeProvider: clock);
+        await factory.InitializeDatabaseAsync();
+        await SeedCatalogue(factory);
+        using var anonymous = factory.CreateHttpsClient();
+        using var owner = await Login(factory);
+        using var other = await Login(factory);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(endpoint)).StatusCode);
+
+        var first = await LogFood(today.AddDays(-2));
+        await LogFood(today.AddDays(-2), NutritionMealSlot.Lunch);
+        var middle = await LogFood(today.AddDays(-1));
+        await LogFood(today.AddDays(1));
+        Assert.Equal(new NutritionStreakResponse(2, 2, 3, null), await owner.GetFromJsonAsync<NutritionStreakResponse>(endpoint));
+
+        await LogFood(today);
+        Assert.Equal(new NutritionStreakResponse(3, 3, 3, today), await owner.GetFromJsonAsync<NutritionStreakResponse>(endpoint));
+        Assert.Equal(new NutritionStreakResponse(0, 0, 3, null), await other.GetFromJsonAsync<NutritionStreakResponse>(endpoint));
+
+        clock.Now = clock.Now.AddDays(4);
+        Assert.Equal(new NutritionStreakResponse(0, 4, 3, today), await owner.GetFromJsonAsync<NutritionStreakResponse>(endpoint));
+        Assert.Equal(HttpStatusCode.OK, (await owner.DeleteAsync($"/api/nutrition/entries/{first}")).StatusCode);
+        Assert.Equal(new NutritionStreakResponse(0, 4, 3, today), await owner.GetFromJsonAsync<NutritionStreakResponse>(endpoint));
+        Assert.Equal(HttpStatusCode.OK, (await owner.DeleteAsync($"/api/nutrition/entries/{middle}")).StatusCode);
+        Assert.Equal(new NutritionStreakResponse(0, 2, 3, null), await owner.GetFromJsonAsync<NutritionStreakResponse>(endpoint));
+
+        async Task<Guid> LogFood(DateOnly date, NutritionMealSlot slot = NutritionMealSlot.Breakfast)
+        {
+            var id = Guid.NewGuid();
+            using var response = await owner.PostAsJsonAsync("/api/nutrition/entries",
+                new AddNutritionFoodRequest { Id = id, Date = date, MealSlot = slot, FoodId = 1, Grams = 100 });
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            return id;
+        }
+    }
+
+    [Fact]
     public async Task FoodSearchCalculationsAndDuplicateSubmissionUseTheCatalogueSnapshot()
     {
         using var factory = new AuthWebApplicationFactory(); await factory.InitializeDatabaseAsync(); await SeedCatalogue(factory);
@@ -362,6 +404,12 @@ public sealed class NutritionTests
         var client = factory.CreateHttpsClient();
         var response = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest { Email = user.Email!, Password = factory.ValidPassword }); var login = (await response.Content.ReadFromJsonAsync<LoginResponse>())!;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.AccessToken); return client;
+    }
+
+    private sealed class NutritionClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; }
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private sealed class ConcurrentNutritionMealSaveInterceptor : SaveChangesInterceptor

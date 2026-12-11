@@ -89,6 +89,8 @@ public sealed class UpdateRunningResultRequest
     public string? Note { get; set; }
 }
 
+public sealed record RunningWeekBadgeResponse(DateOnly WeekStart, int Planned, int Completed, DateOnly? EarnedOn);
+
 public sealed record RunningProgressionPointResponse(
     DateOnly Date, decimal? DistanceKm, int? DurationSeconds, int? AverageHeartRate, int? PaceSecondsPerKm);
 

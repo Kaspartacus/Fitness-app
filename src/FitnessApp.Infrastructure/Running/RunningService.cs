@@ -39,6 +39,54 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
         return new RunningOverviewData(activePlanData, upcoming, results);
     }
 
+    public async Task<RunningWeekBadgeData> GetWeekBadgeAsync(string userId, CancellationToken cancellationToken)
+    {
+        var today = Today();
+        var currentMonday = WeekStart(today);
+        var currentSunday = currentMonday.AddDays(6);
+        // A deleted plan keeps completed results but no longer has the planned sessions needed to verify a full week.
+        var sessions = await (from plan in db.RunningPlans.AsNoTracking()
+                              join session in db.RunningSessions.AsNoTracking() on plan.Id equals session.PlanId
+                              where plan.UserId == userId && (plan.IsActive || plan.ReplacedAtUtc != null)
+                              let scheduledDate = db.CalendarOccurrenceMoves
+                                  .Where(move => move.UserId == userId && move.Kind == CalendarOccurrenceKind.Running &&
+                                      move.ScopeId == plan.Id && move.SourceId == session.Id && move.OriginalDate == session.Date)
+                                  .Select(move => (DateOnly?)move.TargetDate).FirstOrDefault() ?? session.Date
+                              where scheduledDate <= currentSunday
+                              let resultDate = db.RunningResults.Where(result => result.UserId == userId &&
+                                      result.SessionId == session.Id && result.Date <= today)
+                                  .Select(result => (DateOnly?)result.Date).FirstOrDefault()
+                              select new { plan.Id, plan.IsActive, ScheduledDate = scheduledDate, ResultDate = resultDate })
+            .ToListAsync(cancellationToken);
+
+        var weeks = sessions.GroupBy(session => (session.Id, session.IsActive, Monday: WeekStart(session.ScheduledDate)));
+        DateOnly? earned = null;
+        var planned = 0;
+        var completed = 0;
+        foreach (var week in weeks)
+        {
+            var sunday = week.Key.Monday.AddDays(6);
+            var completions = week.Where(session => session.ResultDate >= week.Key.Monday && session.ResultDate <= sunday)
+                .ToArray();
+            if (week.Key.IsActive && week.Key.Monday == currentMonday)
+            {
+                planned = week.Count();
+                completed = completions.Length;
+            }
+
+            if (completions.Length == week.Count())
+            {
+                var earnedOn = completions.Max(session => session.ResultDate)!.Value;
+                if (earned is null || earnedOn < earned)
+                {
+                    earned = earnedOn;
+                }
+            }
+        }
+
+        return new RunningWeekBadgeData(currentMonday, planned, completed, earned);
+    }
+
     public async Task<RunningPlanData?> GetPlanAsync(string userId, Guid planId, CancellationToken cancellationToken)
     {
         var plan = await QueryPlans().SingleOrDefaultAsync(plan => plan.Id == planId && plan.UserId == userId &&
@@ -946,6 +994,8 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
             RunningRules.IsValidNote(note) && hasDistance == hasDuration &&
             (!requireDistanceAndDuration || hasDistance);
     }
+
+    private static DateOnly WeekStart(DateOnly date) => date.AddDays(-((int)date.DayOfWeek + 6) % 7);
 
     private DateOnly Today() => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(timeProvider.GetUtcNow(), CopenhagenTimeZone).DateTime);
 

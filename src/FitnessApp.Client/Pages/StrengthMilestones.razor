@@ -34,6 +34,7 @@
                 <article class="strength-editor-card strength-milestone strength-streak @(earned ? "is-earned" : null)"
                          aria-labelledby="strength-streak-badge">
                     <div class="strength-milestone-heading">
+                        <AchievementEmblem Symbol="streak" Earned="@earned" />
                         <h2 id="strength-streak-badge">Daglig styrkestreak</h2>
                         <span class="strength-milestone-status">@(earned ? "Optjent" : "Undervejs")</span>
                     </div>
@@ -61,6 +62,7 @@
             <article class="strength-editor-card strength-milestone @(milestones.RecordEarnedOn.HasValue ? "is-earned" : null)"
                      aria-labelledby="strength-record-badge">
                 <div class="strength-milestone-heading">
+                    <AchievementEmblem Symbol="record" Earned="@milestones.RecordEarnedOn.HasValue" />
                     <h2 id="strength-record-badge">Personlig rekord</h2>
                     <span class="strength-milestone-status">@(milestones.RecordEarnedOn.HasValue ? "Optjent" : "Undervejs")</span>
                 </div>
@@ -82,6 +84,7 @@
             <article class="strength-editor-card strength-milestone @(milestones.VolumeEarnedOn.HasValue ? "is-earned" : null)"
                      aria-labelledby="strength-volume-badge">
                 <div class="strength-milestone-heading">
+                    <AchievementEmblem Symbol="volume" Earned="@milestones.VolumeEarnedOn.HasValue" />
                     <h2 id="strength-volume-badge">@Kg(milestones.VolumeGoalKg) løftet</h2>
                     <span class="strength-milestone-status">@(milestones.VolumeEarnedOn.HasValue ? "Optjent" : "Undervejs")</span>
                 </div>

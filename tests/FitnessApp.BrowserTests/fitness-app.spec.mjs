@@ -268,6 +268,83 @@ test('manage personal goals and see the next three weeks on Home', async ({ page
   });
 });
 
+test('earn a running week badge by completing the planned run', async ({ page, evidence }) => {
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
+  const start = Date.parse(today);
+  const targetDate = new Date(start + 110 * 86_400_000).toISOString().slice(0, 10);
+  const badge = page.getByRole('article', { name: 'Gennemført løbeplanuge' });
+  let headers;
+  let plan;
+
+  await evidence.step('Create an isolated running plan and verify the weekly goal', async () => {
+    await page.goto('/login');
+    const login = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/auth/login');
+    await submitLogin(page, adminEmail);
+    await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+    const { accessToken } = await (await login).json();
+    headers = { Authorization: `Bearer ${accessToken}` };
+    try {
+      const current = await page.request.get('/api/running/overview', { headers });
+      expect(current.ok()).toBe(true);
+      const { activePlan } = await current.json();
+      const data = {
+        level: 2, thirtyMinuteDistanceKm: 5, recentWeeklyDistanceKm: 12, recentLongestRunKm: 5,
+        targetDistanceKm: 5, targetDate, weeklyFrequency: 1, selectedDays: [new Date(start).getUTCDay()],
+      };
+      const saved = activePlan
+        ? await page.request.put(`/api/running/plans/${activePlan.id}`, {
+          headers, data: { ...data, version: activePlan.version, replaceActivePlan: true },
+        })
+        : await page.request.post('/api/running/plans', { headers, data });
+      expect(saved.ok()).toBe(true);
+      plan = await saved.json();
+      const manual = await page.request.post('/api/running/results/manual', {
+        headers, data: { completionId: randomUUID(), date: today, distanceKm: 5, durationSeconds: 1800 },
+      });
+      expect(manual.status()).toBe(201);
+    } catch {
+      throw new Error('Could not prepare the synthetic training and manual result for the running badge.');
+    }
+
+    await page.goto('/loeb');
+    await page.getByRole('link', { name: 'Se løbebadges' }).click();
+    await expect(badge).toContainText('Undervejs');
+    await expect(badge).toContainText('0 af 1 planlagte ture');
+    await expect(badge.locator('.achievement-emblem--running')).not.toHaveClass(/is-unlocked/);
+    await evidence.screenshot('running-week-badge-progress');
+  });
+
+  await evidence.step('Complete the linked run and see the badge on reload', async () => {
+    try {
+      const finished = await page.request.post(`/api/running/sessions/${plan.sessions[0].id}/complete`, {
+        headers, data: { completionId: randomUUID(), date: today, distanceKm: 4, durationSeconds: 1500 },
+      });
+      expect(finished.status()).toBe(201);
+    } catch {
+      throw new Error('Could not complete the synthetic planned run.');
+    }
+    await page.reload();
+    await expect(badge).toContainText('Optjent');
+    await expect(badge).toContainText('1 af 1 planlagte ture');
+    await expect(badge.locator('time')).toHaveAttribute('datetime', today);
+    await expect(badge.locator('.achievement-emblem--running')).toHaveClass(/is-unlocked/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+    await evidence.screenshot('running-week-badge-earned');
+  });
+
+  await evidence.step('Remove the plan and verify the recalculated badge state', async () => {
+    try {
+      const deleted = await page.request.delete(`/api/running/plans/${plan.id}?version=${plan.version}`, { headers });
+      expect(deleted.status()).toBe(204);
+    } catch {
+      throw new Error('Could not remove the synthetic running plan.');
+    }
+    await page.reload();
+    await expect(badge).toContainText('Undervejs');
+    await expect(badge).toContainText('Du har ingen planlagte ture i denne uge.');
+  });
+});
+
 test('registration shows that administrator approval is pending', async ({ page, evidence }) => {
   const email = `new-${randomUUID()}@example.test`;
   await evidence.step('Submit a new registration through the login page', async () => {
@@ -764,6 +841,64 @@ test('strength navigation and browser history', async ({ page, evidence }, testI
     });
   }
   expect(pageErrors).toBe(0);
+});
+
+test('earn a nutrition badge by logging food on consecutive days', async ({ page, evidence }) => {
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
+  const dateAgo = days => new Date(Date.parse(today) - days * 86_400_000).toISOString().slice(0, 10);
+  const badge = page.getByRole('article', { name: 'Daglig koststreak' });
+  const ids = [];
+  await page.goto('/login');
+  const login = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/auth/login');
+  await submitLogin(page, adminEmail);
+  await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+  const { accessToken } = await (await login).json();
+  const headers = { Authorization: `Bearer ${accessToken}` };
+
+  async function logFood(date) {
+    const id = randomUUID();
+    try {
+      const response = await page.request.post('/api/nutrition/entries', {
+        headers, data: { id, date, mealSlot: 0, foodId: 900001, grams: 100 },
+      });
+      expect(response.status()).toBe(201);
+      ids.push(id);
+    } catch {
+      throw new Error('Could not save a synthetic food entry.');
+    }
+  }
+
+  try {
+    await evidence.step('Open the nutrition badge and see two qualifying days', async () => {
+      await logFood(dateAgo(3));
+      await logFood(dateAgo(2));
+      await page.goto('/kost');
+      await page.getByRole('link', { name: 'Se kostbadges' }).click();
+      await expect(badge).toContainText('Undervejs');
+      await expect(badge).toContainText('Længste streak er 2 dage');
+      await expect(badge.locator('.achievement-emblem--nutrition')).not.toHaveClass(/is-unlocked/);
+      await evidence.screenshot('nutrition-streak-progress');
+    });
+
+    await evidence.step('Complete the three-day streak and verify the badge after reload', async () => {
+      await logFood(dateAgo(1));
+      await page.reload();
+      await expect(badge).toContainText('Optjent');
+      await expect(badge.locator('time')).toHaveAttribute('datetime', dateAgo(1));
+      await expect(badge.locator('.achievement-emblem--nutrition')).toHaveClass(/is-unlocked/);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+      await evidence.screenshot('nutrition-streak-earned');
+    });
+  } finally {
+    for (const id of ids) {
+      try {
+        const response = await page.request.delete(`/api/nutrition/entries/${id}`, { headers });
+        expect(response.ok()).toBe(true);
+      } catch {
+        throw new Error('Could not remove a synthetic food entry.');
+      }
+    }
+  }
 });
 
 test('show ingredient nutrients for grams and recipe portions', async ({ page, evidence }, testInfo) => {
@@ -1386,6 +1521,7 @@ test('view earned strength badges and retry an interrupted load', async ({ page,
   await evidence.step('Check the daily streak and its earned badge', async () => {
     const streak = page.getByRole('article', { name: 'Daglig styrkestreak' });
     await expect(streak.getByText('Optjent', { exact: true })).toBeVisible();
+    await expect(streak.locator('.achievement-emblem--streak')).toHaveClass(/is-unlocked/);
     await expect(streak.locator('dd')).toHaveText([/^[34] dage$/, /^[34] dage$/]);
     await expect(streak.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}$/);
     const progress = streak.getByRole('progressbar', { name: 'Fremskridt mod streakbadge' });
@@ -1400,6 +1536,8 @@ test('view earned strength badges and retry an interrupted load', async ({ page,
     const volume = page.getByRole('article', { name: '1.000 kg løftet' });
     await expect(record.getByText('Optjent', { exact: true })).toBeVisible();
     await expect(volume.getByText('Optjent', { exact: true })).toBeVisible();
+    await expect(record.locator('.achievement-emblem--record')).toHaveClass(/is-unlocked/);
+    await expect(volume.locator('.achievement-emblem--volume')).toHaveClass(/is-unlocked/);
     const earned = [record.locator('time'), volume.locator('time')];
     for (const date of earned) {
       await expect(date).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}$/);
@@ -1431,6 +1569,7 @@ test('view earned strength badges and retry an interrupted load', async ({ page,
     await page.getByRole('link', { name: 'Se styrkebadges' }).click();
     const streak = page.getByRole('article', { name: 'Daglig styrkestreak' });
     await expect(streak.getByText('Undervejs', { exact: true })).toBeVisible();
+    await expect(streak.locator('.achievement-emblem--streak')).not.toHaveClass(/is-unlocked/);
     await expect(streak.getByText('2 af 3 dage i træk', { exact: true })).toBeVisible();
     await expect(streak.getByRole('progressbar', { name: 'Fremskridt mod streakbadge' })).toHaveAttribute('value', '2');
     await evidence.screenshot('strength-streak-progress');

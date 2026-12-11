@@ -14,6 +14,7 @@ public sealed record NutritionMealData(NutritionMealSlot Slot, string Name, IRea
 public sealed record NutritionTotalsData(decimal? EnergyKcal, decimal? Protein, decimal? Carbohydrate, decimal? Fat, decimal? Sugar);
 public sealed record NutritionTargetData(decimal? EnergyKcal, decimal? Protein, decimal? Carbohydrate, decimal? Fat, decimal? Sugar);
 public sealed record NutritionDayData(DateOnly Date, NutritionTotalsData Totals, NutritionTargetData? Target, IReadOnlyList<NutritionMealData> Meals, string CatalogueAttribution);
+public sealed record NutritionStreakData(int CurrentDays, int LongestDays, int GoalDays, DateOnly? EarnedOn);
 public sealed record CreateNutritionRecipeInput(Guid Id, DateOnly Date, NutritionMealSlot MealSlot, string? Name, decimal Portions);
 public sealed record NutritionRecipeData(Guid Id, string Name, decimal Portions, NutritionTotalsData Totals, int IngredientCount);
 public sealed record AddNutritionRecipeInput(Guid Id, DateOnly Date, NutritionMealSlot MealSlot, decimal Portions);
@@ -22,6 +23,7 @@ public sealed record NutritionOperationResult(NutritionOperationStatus Status, N
 public interface INutritionService
 {
     Task<NutritionDayData> GetDayAsync(string userId, DateOnly date, CancellationToken cancellationToken);
+    Task<NutritionStreakData> GetStreakAsync(string userId, CancellationToken cancellationToken);
     Task<FoodSearchPageData> SearchFoodsAsync(string userId, string query, int page, int pageSize, CancellationToken cancellationToken);
     Task<(NutritionOperationStatus Status, FoodSearchData? Food)> CreateCustomFoodAsync(string userId, CreateCustomNutritionFoodInput request, CancellationToken cancellationToken);
     Task<NutritionOperationResult> AddFoodAsync(string userId, AddNutritionFoodInput request, CancellationToken cancellationToken);

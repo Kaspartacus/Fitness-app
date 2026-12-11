@@ -1,0 +1,10 @@
+<span class="achievement-emblem achievement-emblem--@Symbol @(Earned ? "is-unlocked" : null)" aria-hidden="true">
+    <span class="achievement-emblem-face">
+        <span class="achievement-emblem-glyph"></span>
+    </span>
+</span>
+
+@code {
+    [Parameter, EditorRequired] public string Symbol { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public bool Earned { get; set; }
+}

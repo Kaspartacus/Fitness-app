@@ -1,0 +1,80 @@
+@page "/loeb/milepaele"
+@attribute [Authorize]
+@using System.Globalization
+@using FitnessApp.Client.Running
+@using FitnessApp.Contracts.Running
+@inject RunningClient Running
+
+<PageTitle>Løbebadges</PageTitle>
+
+<main class="strength-app running-app strength-with-bottom-nav" aria-labelledby="running-badges-title">
+    <header class="strength-back-header">
+        <a href="/loeb" class="strength-icon-button" aria-label="Tilbage til løb">←</a>
+        <div><h1 id="running-badges-title">Løbebadges</h1></div>
+        <span class="strength-header-spacer"></span>
+    </header>
+
+    @if (loading)
+    {
+        <p class="strength-feedback" role="status">Indlæser dit løbebadge…</p>
+    }
+    else if (error is not null)
+    {
+        <section class="strength-status-card" role="alert">
+            <p>@error</p>
+            <button type="button" class="strength-secondary-button" @onclick="LoadAsync">Prøv igen</button>
+        </section>
+    }
+    else if (badge is { } current)
+    {
+        <article class="strength-editor-card strength-milestone @(current.EarnedOn.HasValue ? "is-earned" : null)"
+                 aria-labelledby="running-week-badge">
+            <div class="strength-milestone-heading">
+                <AchievementEmblem Symbol="running" Earned="@current.EarnedOn.HasValue" />
+                <h2 id="running-week-badge">Gennemført løbeplanuge</h2>
+                <span class="strength-milestone-status">@(current.EarnedOn.HasValue ? "Optjent" : "Undervejs")</span>
+            </div>
+            <p>Registrér alle ugens planlagte ture i den samme uge fra mandag til søndag.</p>
+            @if (current.EarnedOn is { } earnedDate)
+            {
+                <p>Optjent <time datetime="@IsoDate(earnedDate)">@RunningPresentation.DayMonthYear(earnedDate)</time>.</p>
+            }
+            <h3>Denne uge</h3>
+            <p>@RunningPresentation.ShortDate(current.WeekStart) – @RunningPresentation.ShortDate(current.WeekStart.AddDays(6))</p>
+            @if (current.Planned > 0)
+            {
+                <div class="strength-milestone-progress">
+                    <progress max="@current.Planned" value="@current.Completed" aria-label="Gennemførte planlagte ture i denne uge"></progress>
+                    <p><strong>@current.Completed af @current.Planned planlagte ture</strong> gennemført.</p>
+                </div>
+            }
+            else
+            {
+                <p>Du har ingen planlagte ture i denne uge.</p>
+            }
+            <p>Badget beregnes ud fra dine gemte planer. Rettelser af datoer eller sletning af en plan kan ændre status.</p>
+        </article>
+    }
+
+    <StrengthBottomNavigation Active="running" />
+</main>
+
+@code {
+    private RunningWeekBadgeResponse? badge;
+    private string? error;
+    private bool loading;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        error = null;
+        var result = await Running.GetWeekBadgeAsync();
+        badge = result.Value;
+        error = result.Error;
+        loading = false;
+    }
+
+    private static string IsoDate(DateOnly date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+}
