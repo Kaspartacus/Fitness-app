@@ -34,7 +34,12 @@ function browserDiary() {
     const createRoot = () => Object.assign(new EventTarget(), {
         hidden: false,
         fields: [{ value: 'Synthetic private draft' }, { value: 'Synthetic code' }],
-        querySelectorAll(selector) { assert.equal(selector, 'textarea, input'); return this.fields; }
+        paragraphs: [{ textContent: 'Synthetic private training reflection' }],
+        querySelectorAll(selector) {
+            if (selector === 'textarea, input') return this.fields;
+            assert.equal(selector, '[data-diary-private-text]');
+            return this.paragraphs;
+        }
     });
     const context = {
         window,
@@ -61,16 +66,20 @@ function browserDiary() {
 function assertLocked(browser, root) {
     assert.equal(root.hidden, true);
     assert.deepEqual(root.fields.map(field => field.value), ['', '']);
+    assert.deepEqual(root.paragraphs.map(paragraph => paragraph.textContent), ['']);
     assert.equal(browser.calls.filter(method => method === 'IdleLock').length, 1);
 }
 
 test('first trusted input after a suspended deadline clears synchronously instead of renewing', () => {
     const browser = browserDiary(); const root = browser.createRoot();
+    const reflectionParagraph = root.paragraphs[0];
     browser.diary.start('synthetic', root, { invokeMethodAsync: method => {
         browser.calls.push(method);
         // Clearing must happen before invoking the runtime, even if it never answers.
         assert.equal(root.hidden, true);
         assert.deepEqual(root.fields.map(field => field.value), ['', '']);
+        assert.equal(root.paragraphs[0], reflectionParagraph);
+        assert.equal(reflectionParagraph.textContent, '');
         return new Promise(() => {});
     } });
     const overdueTimer = browser.timer().id;

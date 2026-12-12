@@ -44,6 +44,7 @@ public sealed class RegistrationMigrationTests
     private const string RunningPlanGoalProfileMigration = "20261202220609_AddRunningPlanGoalProfile";
     private const string RunningPlanWeekPreferencesMigration = "20261203094920_AddRunningPlanWeekPreferences";
     private const string PersonalGoalsMigration = "20261208064032_AddPersonalGoals";
+    private const string DiaryTrainingReflectionsMigration = "20261211194904_AddDiaryTrainingReflections";
 
     [Fact]
     public async Task GoalProfileMigrationKeepsAnExistingPlanAndResult()
@@ -214,7 +215,7 @@ public sealed class RegistrationMigrationTests
                     NutritionRecipeCreationReceiptsMigration, ScheduledNotificationsMigration, PersistentSessionsMigration, ThemePreferenceMigration, PrivateDiaryMigration,
                     StrengthExerciseCatalogMigration, ExpandStrengthExerciseCatalogMigration, StrengthExercisePhotosMigration,
                     CompletedStrengthExerciseNoteMigration, RunningPlanGoalProfileMigration, RunningPlanWeekPreferencesMigration,
-                    PersonalGoalsMigration],
+                    PersonalGoalsMigration, DiaryTrainingReflectionsMigration],
                 await dbContext.Database.GetAppliedMigrationsAsync());
             var columns = await ReadUserColumnsAsync(databasePath);
             Assert.Contains("RegisteredAt", columns);
@@ -254,6 +255,8 @@ public sealed class RegistrationMigrationTests
             Assert.True((await ReadColumnsAsync(databasePath, "DiaryGrants"))
                 .SetEquals(["Hash", "UserId", "SessionId", "Revision", "LastActivityUtc"]));
             Assert.True((await ReadColumnsAsync(databasePath, "DiaryMaintenance")).SetEquals(["Id", "CompletedOnUtc"]));
+            Assert.True((await ReadColumnsAsync(databasePath, "DiaryReflectionReceipts"))
+                .SetEquals(["UserId", "Activity", "ActivityId", "Date", "Ciphertext", "ExpiresAtUtc"]));
             Assert.False(dbContext.Database.HasPendingModelChanges());
             Assert.Contains("RunningNotificationsEnabled", await ReadColumnsAsync(databasePath, "UserSettings"));
             Assert.Contains("SourceKey", await ReadColumnsAsync(databasePath, "InAppNotifications"));

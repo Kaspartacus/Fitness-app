@@ -6,7 +6,9 @@ using FitnessApp.Application.Authentication;
 using FitnessApp.Application.Diary;
 using FitnessApp.Contracts.Diary;
 using FitnessApp.Domain.Diary;
+using FitnessApp.Domain.Running;
 using FitnessApp.Domain.Settings;
+using FitnessApp.Domain.Strength;
 using FitnessApp.Domain.Users;
 using FitnessApp.Infrastructure.Diary;
 using FitnessApp.Infrastructure.Notifications;
@@ -298,9 +300,190 @@ public sealed class DiaryTests
         var save = await a.PutAsJsonAsync($"api/diary/entries/{state.Today:yyyy-MM-dd}", new SaveDiaryRequest(SyntheticText, null)); save.EnsureSuccessStatusCode();
         Assert.True(save.Headers.CacheControl?.NoStore); Assert.True(save.Headers.CacheControl?.Private);
         var entry = (await save.Content.ReadFromJsonAsync<DiaryEntryResponse>())!;
+        Assert.Equal(entry.Version, entry.DeletionVersion);
         Assert.Equal(HttpStatusCode.NotFound, (await b.GetAsync($"api/diary/entries/{state.Today:yyyy-MM-dd}?userId={owner.Id}")).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await b.DeleteAsync($"api/diary/entries/{state.Today:yyyy-MM-dd}/{entry.Version}")).StatusCode);
         Assert.Equal(SyntheticText, (await a.GetFromJsonAsync<DiaryEntryResponse>($"api/diary/entries/{state.Today:yyyy-MM-dd}"))!.Text);
+    }
+
+    [Fact]
+    public async Task TrainingReflectionIsWriteOnlyOwnerScopedAndIdempotentAfterDiaryDeletion()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        var other = await factory.CreateUserAsync(AccountApprovalStatus.Approved, AuthenticationConstants.AdminRole);
+        using var anonymous = factory.CreateHttpsClient();
+        using var client = await Client(factory, owner);
+        using var otherClient = await Client(factory, other);
+        var day = (await client.GetFromJsonAsync<DiaryStatusResponse>("api/diary/state"))!.Today;
+        var firstRun = Guid.NewGuid();
+        var secondRun = Guid.NewGuid();
+        await With(factory, async (_, db) =>
+        {
+            db.RunningResults.AddRange(new[] { firstRun, secondRun }.Select(id => new RunningResult
+            {
+                Id = id, UserId = owner.Id, CompletionId = Guid.NewGuid(), Date = day,
+                Version = Guid.NewGuid(), DistanceKm = 5, DurationSeconds = 1800
+            }));
+            await db.SaveChangesAsync(Ct);
+        });
+
+        const string endpoint = "api/diary/training-reflections";
+        var reflection = new SaveTrainingReflectionRequest(DiaryTrainingActivityType.Running, firstRun, 4, 5);
+        using var rejected = await anonymous.PostAsJsonAsync(endpoint, reflection);
+        Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+        using var foreign = await otherClient.PostAsJsonAsync(endpoint, reflection);
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        using var invalid = await client.PostAsJsonAsync(endpoint, reflection with { Energy = 0 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+
+        const string code = " bog ";
+        using var configured = await client.PutAsJsonAsync("api/diary/protection", new ConfigureDiaryRequest(null, code, code));
+        configured.EnsureSuccessStatusCode();
+        using var lockedClient = await Client(factory, owner);
+        using var beforeContent = await lockedClient.PostAsJsonAsync(endpoint, reflection);
+        Assert.Equal(HttpStatusCode.NoContent, beforeContent.StatusCode);
+        Assert.Empty(await beforeContent.Content.ReadAsStringAsync());
+
+        using var unlocked = await client.PostAsJsonAsync("api/diary/unlock", new DiaryCodeRequest(code));
+        unlocked.EnsureSuccessStatusCode();
+        client.DefaultRequestHeaders.Add("X-Diary-Grant", (await unlocked.Content.ReadFromJsonAsync<DiaryUnlockResponse>())!.Grant);
+        var entryPath = $"api/diary/entries/{day:yyyy-MM-dd}";
+        var fullText = new string('x', DiaryRules.MaximumTextLength);
+        using var handwritten = await client.PutAsJsonAsync(entryPath, new SaveDiaryRequest(fullText, Guid.Empty));
+        handwritten.EnsureSuccessStatusCode();
+        var handwrittenDay = (await handwritten.Content.ReadFromJsonAsync<DiaryEntryResponse>())!;
+        Assert.NotNull(handwrittenDay.DeletionVersion);
+
+        // The second activity has no receipt yet. Its successful write cannot reveal that the protected editor is full.
+        var secondReflection = reflection with { ActivityId = secondRun, Energy = 2, Experience = 3 };
+        var duplicates = await Task.WhenAll(lockedClient.PostAsJsonAsync(endpoint, secondReflection),
+            lockedClient.PostAsJsonAsync(endpoint, secondReflection));
+        foreach (var response in duplicates)
+        {
+            using (response)
+            {
+                Assert.Equal(beforeContent.StatusCode, response.StatusCode);
+                Assert.True(response.Headers.CacheControl?.NoStore);
+                Assert.True(response.Headers.CacheControl?.Private);
+                Assert.Empty(await response.Content.ReadAsStringAsync());
+            }
+        }
+
+        using var readWithoutGrant = await lockedClient.GetAsync(entryPath);
+        Assert.Equal((HttpStatusCode)423, readWithoutGrant.StatusCode);
+        var registered = (await client.GetFromJsonAsync<DiaryEntryResponse>(entryPath))!;
+        Assert.Equal(fullText, registered.Text);
+        Assert.Equal(handwrittenDay.Version, registered.Version);
+        Assert.Equal(2, registered.TrainingReflections.Count);
+        Assert.Contains("Min energi under løbeturen var høj. Løbeturen føltes meget god.", registered.TrainingReflections);
+        Assert.Contains("Min energi under løbeturen var lav. Løbeturen føltes okay.", registered.TrainingReflections);
+
+        Assert.NotNull(registered.DeletionVersion);
+        Assert.NotEqual(handwrittenDay.DeletionVersion, registered.DeletionVersion);
+        using var staleDelete = await client.DeleteAsync($"{entryPath}/{handwrittenDay.DeletionVersion}");
+        Assert.Equal(HttpStatusCode.Conflict, staleDelete.StatusCode);
+        using var deleted = await client.DeleteAsync($"{entryPath}/{registered.DeletionVersion}");
+        deleted.EnsureSuccessStatusCode();
+        using var lateRetry = await lockedClient.PostAsJsonAsync(endpoint, secondReflection);
+        Assert.Equal(HttpStatusCode.NoContent, lateRetry.StatusCode);
+        using var absent = await client.GetAsync(entryPath);
+        Assert.Equal(HttpStatusCode.NotFound, absent.StatusCode);
+        await With(factory, async (_, db) =>
+        {
+            var receipts = await db.DiaryReflectionReceipts.AsNoTracking().ToArrayAsync();
+            Assert.Equal(2, receipts.Length);
+            Assert.All(receipts, x => { Assert.Null(x.Ciphertext); Assert.Null(x.Date); });
+        });
+    }
+
+    [Fact]
+    public async Task ReflectionOnlyDayIsListedEditableAndUsesTheDiaryLocalCompletionDate()
+    {
+        var clock = new DiaryClock(DateTimeOffset.Parse("2026-03-01T23:30:00Z"));
+        using var factory = new AuthWebApplicationFactory(timeProvider: clock);
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        var completionId = Guid.NewGuid();
+        var date = new DateOnly(2026, 3, 2);
+        DateTime expiry = default;
+        await With(factory, async (service, db) =>
+        {
+            db.CompletedWorkouts.Add(new CompletedWorkout
+            {
+                Id = Guid.NewGuid(), UserId = owner.Id, CompletionId = completionId,
+                WorkoutName = "Synthetic workout", CompletedAt = clock.Now.UtcDateTime,
+                ScheduledOccurrenceDate = date.AddDays(-1)
+            });
+            await db.SaveChangesAsync(Ct);
+            Assert.Equal(DiaryStatus.Success, await service.SaveTrainingReflectionAsync(owner.Id,
+                DiaryTrainingActivity.Strength, completionId, 2, 4, Ct));
+            Assert.False((await service.StateAsync(owner.Id, "unused", null, Ct)).Value!.Initialized);
+            Assert.Equal(DiaryStatus.Locked, (await service.ReadAsync(owner.Id, "unused", null, date, Ct)).Status);
+            await service.ConfigureAsync(owner.Id, "unused", null, null, null, Ct);
+            Assert.Equal(new DiaryDate(date, Guid.Empty), Assert.Single((await service.DatesAsync(owner.Id, "unused", null, date.Year, date.Month, Ct)).Value!));
+            var reflectionDay = (await service.ReadAsync(owner.Id, "unused", null, date, Ct)).Value!;
+            Assert.Equal(Guid.Empty, reflectionDay.Version);
+            Assert.Empty(reflectionDay.Text);
+            const string sentence = "Min energi under styrketræningen var lav. Træningen føltes god.";
+            Assert.Equal(sentence, Assert.Single(reflectionDay.TrainingReflections));
+            var receipt = await db.DiaryReflectionReceipts.AsNoTracking().SingleAsync();
+            Assert.NotNull(receipt.Ciphertext);
+            Assert.DoesNotContain(sentence, receipt.Ciphertext);
+            expiry = receipt.ExpiresAtUtc;
+            Assert.Equal(new DateTime(2027, 3, 1, 23, 0, 0, DateTimeKind.Utc), expiry);
+
+            var saved = await service.SaveAsync(owner.Id, "unused", null, date, SyntheticText, Guid.Empty, Ct);
+            Assert.Equal(DiaryStatus.Success, saved.Status);
+            Assert.Equal(SyntheticText, saved.Value!.Text);
+            Assert.Equal(sentence, Assert.Single(saved.Value.TrainingReflections));
+            Assert.Equal(expiry, (await db.DiaryEntries.AsNoTracking().SingleAsync()).ExpiresAtUtc);
+            Assert.Equal(DiaryStatus.Conflict, (await service.DeleteAsync(owner.Id, "unused", null, date, Guid.Empty, Ct)).Status);
+        });
+        clock.Now = new DateTimeOffset(DateTime.SpecifyKind(expiry, DateTimeKind.Utc));
+        await With(factory, async (service, db) =>
+        {
+            await new DiaryCleanup(db, clock).RunDailyAsync(Ct);
+            Assert.Equal(DiaryStatus.Unavailable, await service.SaveTrainingReflectionAsync(owner.Id,
+                DiaryTrainingActivity.Strength, completionId, 2, 4, Ct));
+            Assert.Empty(await db.DiaryEntries.AsNoTracking().ToArrayAsync());
+            Assert.Empty(await db.DiaryReflectionReceipts.AsNoTracking().ToArrayAsync());
+            Assert.True(await db.CompletedWorkouts.AsNoTracking().AnyAsync(x => x.CompletionId == completionId));
+        });
+    }
+
+    [Fact]
+    public async Task UnreadableHandwrittenTextDoesNotAffectIndependentReflectionWrite()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        var resultId = Guid.NewGuid();
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeBySystemTimeZoneId(DateTimeOffset.UtcNow, "Europe/Copenhagen").DateTime);
+        await With(factory, async (service, db) =>
+        {
+            db.RunningResults.Add(new RunningResult
+            {
+                Id = resultId, UserId = owner.Id, CompletionId = Guid.NewGuid(), Date = today,
+                Version = Guid.NewGuid(), DistanceKm = 5, DurationSeconds = 1800
+            });
+            var version = Guid.NewGuid();
+            db.DiaryEntries.Add(new() { UserId = owner.Id, Date = today, Ciphertext = "synthetic unreadable ciphertext",
+                ExpiresAtUtc = DateTime.UtcNow.AddDays(1), Version = version });
+            await db.SaveChangesAsync(Ct);
+            await service.ConfigureAsync(owner.Id, "unused", null, null, null, Ct);
+
+            Assert.Equal(DiaryStatus.Success, await service.SaveTrainingReflectionAsync(owner.Id,
+                DiaryTrainingActivity.Running, resultId, 3, 3, Ct));
+            var handwritten = await db.DiaryEntries.AsNoTracking().SingleAsync();
+            Assert.Equal("synthetic unreadable ciphertext", handwritten.Ciphertext);
+            Assert.Equal(version, handwritten.Version);
+            Assert.Equal(DiaryStatus.Unavailable, (await service.ReadAsync(owner.Id, "unused", null, today, Ct)).Status);
+            var reflection = await db.DiaryReflectionReceipts.AsNoTracking().SingleAsync();
+            Assert.Equal(today, reflection.Date);
+            Assert.NotNull(reflection.Ciphertext);
+        });
     }
 
     [Theory]
@@ -423,6 +606,60 @@ public sealed class DiaryTests
             Assert.Equal(DiaryStatus.Invalid, (await service.SaveAsync(owner.Id, "unused", null, day.AddDays(1), SyntheticText, null, Ct)).Status);
             Assert.Single(await db.DiaryEntries.AsNoTracking().ToArrayAsync());
         });
+    }
+
+    [Fact]
+    public async Task ReflectionOnlyDaySuppressesReminderUntilDeletedAndDoesNotReturnOnRetry()
+    {
+        var clock = new DiaryClock(DateTimeOffset.Parse("2026-10-21T18:00:00Z"));
+        using var factory = new AuthWebApplicationFactory(timeProvider: clock);
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        var due = Assert.Single(NotificationSchedule.Due(clock.Now, "Europe/Copenhagen"));
+        var run = Guid.NewGuid();
+        var secondRun = Guid.NewGuid();
+        await With(factory, async (service, db) =>
+        {
+            db.UserSettings.Add(new() { UserId = owner.Id, DiaryRemindersEnabled = true });
+            db.RunningResults.AddRange(new[] { run, secondRun }.Select(id => new RunningResult
+            {
+                Id = id, UserId = owner.Id, CompletionId = Guid.NewGuid(), Date = due.Date,
+                Version = Guid.NewGuid(), DistanceKm = 5, DurationSeconds = 1800
+            }));
+            await db.SaveChangesAsync(Ct);
+            await service.ConfigureAsync(owner.Id, "unused", null, null, null, Ct);
+            Assert.Equal(DiaryStatus.Success, await service.SaveTrainingReflectionAsync(owner.Id,
+                DiaryTrainingActivity.Running, run, 3, 3, Ct));
+        });
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<NotificationScheduler>().CreateAsync(owner.Id, due, Ct);
+        await With(factory, async (service, db) =>
+        {
+            Assert.Empty(await db.InAppNotifications.ToArrayAsync());
+            var before = (await service.ReadAsync(owner.Id, "unused", null, due.Date, Ct)).Value!;
+            Assert.NotNull(before.DeletionVersion);
+            Assert.Equal(DiaryStatus.Success, await service.SaveTrainingReflectionAsync(owner.Id,
+                DiaryTrainingActivity.Running, secondRun, 2, 4, Ct));
+            Assert.Equal(DiaryStatus.Conflict, (await service.DeleteAsync(owner.Id, "unused", null, due.Date,
+                before.DeletionVersion.Value, Ct)).Status);
+            var after = (await service.ReadAsync(owner.Id, "unused", null, due.Date, Ct)).Value!;
+            Assert.Equal(Guid.Empty, after.Version);
+            Assert.Equal(2, after.TrainingReflections.Count);
+            Assert.NotNull(after.DeletionVersion);
+            Assert.NotEqual(before.DeletionVersion, after.DeletionVersion);
+            Assert.Equal(DiaryStatus.Success, (await service.DeleteAsync(owner.Id, "unused", null, due.Date,
+                after.DeletionVersion.Value, Ct)).Status);
+            Assert.Equal(DiaryStatus.Success, await service.SaveTrainingReflectionAsync(owner.Id,
+                DiaryTrainingActivity.Running, run, 3, 3, Ct));
+            Assert.Equal(DiaryStatus.NotFound, (await service.ReadAsync(owner.Id, "unused", null, due.Date, Ct)).Status);
+            await db.NotificationOccurrences.ExecuteDeleteAsync(Ct);
+        });
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<NotificationScheduler>().CreateAsync(owner.Id, due, Ct);
+        await With(factory, async (_, db) =>
+            Assert.Equal(InAppNotificationKind.DiaryReminder, Assert.Single(await db.InAppNotifications.ToArrayAsync()).Kind));
     }
 
     [Fact]

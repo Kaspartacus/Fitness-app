@@ -4,7 +4,9 @@
 @attribute [Authorize]
 @using System.Globalization
 @using FitnessApp.Client.Calendar
+@using FitnessApp.Client.Diary
 @using FitnessApp.Client.Running
+@using FitnessApp.Contracts.Diary
 @using FitnessApp.Contracts.Running
 @inject RunningClient Running
 @inject NavigationManager Navigation
@@ -32,7 +34,7 @@
     {
         <section class="strength-status-card"><p>Denne planlagte tur er allerede registreret.</p><a class="strength-primary-button strength-card-button" href="@WithCalendarState($"/loeb/resultater/{session!.Result!.Id}/ret")">Rediger resultat</a></section>
     }
-    else
+    else if (reflectionResultId is null)
     {
         @if (session is not null)
         {
@@ -82,6 +84,11 @@
     <ModalDialog IsOpen="@discardOpen" Title="Forlad uden at gemme?" Description="Dine indtastede resultatoplysninger bliver ikke gemt." InitialFocusSelector="[data-modal-cancel]" Destructive="true" OnDismiss="CloseDiscard">
         <div class="app-modal-actions"><button class="strength-quiet-button" type="button" data-modal-cancel @onclick="CloseDiscard">Bliv på siden</button><button class="strength-danger-button" type="button" @onclick="DiscardAndNavigate">Forlad uden at gemme</button></div>
     </ModalDialog>
+    @if (reflectionResultId is { } savedResultId)
+    {
+        <TrainingReflectionDialog Activity="DiaryTrainingActivityType.Running" ActivityId="savedResultId"
+                                  OnFinished="FinishReflection" />
+    }
 
     <StrengthBottomNavigation Active="running" CalendarHref="@CalendarHref" />
 </main>
@@ -116,6 +123,7 @@
     private string? fieldError;
     private string? saveError;
     private Guid? conflictedResultId;
+    private Guid? reflectionResultId;
 
     private EditorMode Mode => ResultId is not null ? EditorMode.Edit : SessionId is not null ? EditorMode.Session : EditorMode.Manual;
     private string EditorTitle => Mode switch { EditorMode.Edit => "Ret løberesultat", EditorMode.Session => "Registrer løbetur", _ => "Registrer løb" };
@@ -164,6 +172,7 @@
         fieldError = null;
         saveError = null;
         conflictedResultId = null;
+        reflectionResultId = null;
         session = null;
         result = null;
         var nextCompletionId = Guid.NewGuid();
@@ -322,7 +331,10 @@
         if (response.Succeeded && response.Value is { } saved)
         {
             isDirty = false;
-            Navigation.NavigateTo(WithCalendarState($"/loeb/resultater/{saved.Id}"));
+            if (Mode == EditorMode.Edit)
+                NavigateToResult(saved.Id);
+            else
+                reflectionResultId = saved.Id;
             return;
         }
 
@@ -335,6 +347,15 @@
 
         saveError = response.Error ?? "Resultatet kunne ikke gemmes. Prøv igen.";
     }
+
+    private void FinishReflection()
+    {
+        if (reflectionResultId is not { } id) return;
+        reflectionResultId = null;
+        NavigateToResult(id);
+    }
+
+    private void NavigateToResult(Guid id) => Navigation.NavigateTo(WithCalendarState($"/loeb/resultater/{id}"));
 
     private bool TryReadValues(bool allowNoMeasurements, bool omitMeasurements, out ResultValues values)
     {

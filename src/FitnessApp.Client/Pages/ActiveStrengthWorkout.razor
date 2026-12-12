@@ -3,6 +3,8 @@
 @implements IDisposable
 @using System.Globalization
 @using FitnessApp.Client.Calendar
+@using FitnessApp.Client.Diary
+@using FitnessApp.Contracts.Diary
 @using FitnessApp.Contracts.Strength
 @using FitnessApp.Client.Strength
 @inject StrengthProgramClient Programs
@@ -20,7 +22,7 @@
     </header>
     @if (loading) { <p class="strength-feedback" role="status">Klargør træning…</p> }
     else if (error is not null) { <section class="strength-status-card" role="alert"><p>@error</p><button class="strength-secondary-button" @onclick="LoadAsync">Prøv igen</button></section> }
-    else if (workout is not null)
+    else if (workout is not null && !reflectionOpen)
     {
         <section class="strength-active-progress" aria-label="Træningsfremskridt"><div><strong>@completedCount af @logs.Count øvelser færdige</strong><span>@Progress%</span></div><div class="strength-progress-track"><span style="width: @Progress%"></span></div></section>
         <div class="strength-active-exercises">
@@ -104,6 +106,11 @@
             <button class="strength-danger-button" type="button" @onclick="DiscardWorkoutAndNavigate">Forlad uden at gemme</button>
         </div>
     </ModalDialog>
+    @if (reflectionOpen)
+    {
+        <TrainingReflectionDialog Activity="DiaryTrainingActivityType.Strength" ActivityId="completionId"
+                                  OnFinished="FinishReflection" />
+    }
 </main>
 
 @code {
@@ -121,6 +128,7 @@
     private bool confirmFinish;
     private bool discardWorkoutOpen;
     private bool hasActiveDraft;
+    private bool reflectionOpen;
     private Guid completionId;
     private string? pendingNavigationUrl;
     private string? error;
@@ -150,6 +158,7 @@
     private async Task LoadAsync()
     {
         CloseComment();
+        reflectionOpen = false;
         loading = true; error = null; saveError = null;
         var result = await Programs.GetWorkoutAsync(ProgramId, WorkoutId);
         loading = false; workout = result.Value; error = result.Error;
@@ -211,8 +220,21 @@
         };
         var result = await Programs.CompleteWorkoutAsync(ProgramId, WorkoutId, request);
         busy = false;
-        if (result.Succeeded) { hasActiveDraft = false; Navigation.NavigateTo(BackUrl); return; }
-        saveError = result.Error; confirmFinish = false;
+        confirmFinish = false;
+        if (result.Succeeded)
+        {
+            hasActiveDraft = false;
+            timer?.Dispose();
+            reflectionOpen = true;
+            return;
+        }
+        saveError = result.Error;
+    }
+
+    private void FinishReflection()
+    {
+        reflectionOpen = false;
+        Navigation.NavigateTo(BackUrl);
     }
 
     private void CloseFinish() => confirmFinish = false;

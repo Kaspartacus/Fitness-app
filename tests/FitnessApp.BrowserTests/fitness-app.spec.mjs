@@ -57,6 +57,31 @@ async function submitLogin(page, email) {
   await page.getByRole('button', { name: 'Log ind', exact: true }).click();
 }
 
+function trainingReflection(page) {
+  return page.getByRole('dialog', { name: 'Hvordan gik træningen?' });
+}
+
+async function openDiaryEditor(page, code, evidence) {
+  const stateResponse = page.waitForResponse(response => response.ok() &&
+    new URL(response.url()).pathname === '/api/diary/state');
+  await page.goto('/dagbog');
+  const state = await (await stateResponse).json();
+  if (code !== undefined) {
+    expect(state.protected).toBe(true);
+    expect(state.unlocked).toBe(false);
+    await expect(page.getByRole('heading', { name: 'Din dagbog er lukket' })).toBeVisible();
+    const codeInput = page.getByLabel('Dagbogskode', { exact: true });
+    await expect(codeInput).toHaveAttribute('type', 'password');
+    await expect(page.getByRole('region', { name: 'Træningsrefleksioner' })).toHaveCount(0);
+    await evidence.screenshot('diary-reflection-running-locked');
+    await fillTestPassword(codeInput, code);
+    await page.getByRole('button', { name: 'Lås op', exact: true }).click();
+  } else if (!state.initialized) {
+    await page.getByRole('button', { name: 'Fortsæt uden Dagbogskode' }).click();
+  }
+  return page.getByRole('textbox', { name: 'Hvordan har din dag været?' });
+}
+
 async function saveRunningPlan(page, planHeading) {
   const saved = page.waitForResponse(response => response.ok() &&
     ['POST', 'PUT'].includes(response.request().method()) &&
@@ -1040,7 +1065,7 @@ test('show ingredient nutrients for grams and recipe portions', async ({ page, e
   });
 });
 
-test('edit and finish a strength workout', async ({ page, evidence }, testInfo) => {
+test('edit and finish a strength workout with a post-workout reflection', async ({ page, evidence }, testInfo) => {
   const programName = `Playwright styrke ${testInfo.project.name}`;
   const workoutName = `Styrkepas ${testInfo.project.name}`;
   const exerciseList = page.locator('.strength-exercise-rows');
@@ -1244,7 +1269,20 @@ test('edit and finish a strength workout', async ({ page, evidence }, testInfo) 
     await evidence.screenshot('strength-active-save-error');
     await finish.click();
     await confirm.getByRole('button', { name: 'Gem træning' }).click();
+    const reflection = trainingReflection(page);
+    await expect(reflection).toContainText('Din træning er gemt');
+    await expect(reflection.getByRole('radio')).toHaveCount(10);
+    await evidence.screenshot('diary-reflection-strength-questions');
+    await page.route('**/api/diary/training-reflections', (route) => route.fulfill({ status: 503 }), { times: 1 });
+    await reflection.getByText('Høj', { exact: true }).click();
+    await reflection.getByText('God', { exact: true }).click();
+    await expect(reflection.getByRole('alert')).toHaveText('Dine svar kunne ikke gemmes i dagbogen.');
+    await expect(reflection.getByRole('radio', { name: 'Høj', exact: true })).toBeChecked();
+    await expect(reflection.getByRole('radio', { name: 'God', exact: true })).toBeChecked();
+    await evidence.screenshot('diary-reflection-strength-retry');
+    await reflection.getByRole('button', { name: 'Prøv igen' }).click();
     await expect(page.getByRole('heading', { name: programName })).toBeVisible();
+    await expect(reflection).toBeHidden();
   });
 
   await evidence.step('Read the saved comments from the calendar and confirm the program comment is unchanged', async () => {
@@ -1268,6 +1306,68 @@ test('edit and finish a strength workout', async ({ page, evidence }, testInfo) 
     expect(pageErrors).toBe(0);
     await evidence.screenshot('strength-active-comment-saved');
   });
+
+  await evidence.step('Read the strength reflection in the private diary', async () => {
+    const editor = await openDiaryEditor(page);
+    await expect(editor).toBeVisible();
+    const savedReflections = page.getByRole('region', { name: 'Træningsrefleksioner' });
+    await expect(savedReflections).toContainText('Min energi under styrketræningen var høj. Træningen føltes god.');
+    await savedReflections.scrollIntoViewIfNeeded();
+    await evidence.screenshot('diary-reflection-strength-saved');
+  });
+});
+
+test('save a protected post-workout reflection after a new run', async ({ page, evidence }) => {
+  const reflection = trainingReflection(page);
+  const diaryCode = ` ${randomUUID()} `;
+  await page.goto('/login');
+  const login = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/auth/login');
+  await submitLogin(page, adminEmail);
+  await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+  const { accessToken } = await (await login).json();
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  async function updateDiaryProtection(currentCode, newCode) {
+    try {
+      const response = await page.request.put('/api/diary/protection', {
+        headers, data: { currentCode, newCode, confirmation: newCode },
+      });
+      if (response.ok()) return;
+    } catch {
+      // Playwright request errors can contain the headers and body.
+    }
+    throw new Error('Could not update the synthetic diary protection.');
+  }
+  await updateDiaryProtection(null, diaryCode);
+
+  try {
+    await evidence.step('Save both reflection answers without opening the protected diary', async () => {
+      await page.goto('/loeb/registrer');
+      await page.getByLabel('Distance (km)', { exact: true }).fill('5,2');
+      await page.getByRole('spinbutton', { name: 'Minutter', exact: true }).fill('30');
+      await page.getByRole('button', { name: 'Gem resultat', exact: true }).click();
+      await expect(reflection).toContainText('gemmes automatisk');
+      await reflection.getByText('Middel', { exact: true }).click();
+      await expect(reflection.getByRole('radio', { name: 'Middel', exact: true })).toBeChecked();
+      await evidence.screenshot('diary-reflection-running-questions');
+      const saved = page.waitForResponse(response => response.status() === 204 &&
+        new URL(response.url()).pathname === '/api/diary/training-reflections');
+      await reflection.getByText('Meget god', { exact: true }).click();
+      await saved;
+      await expect(page).toHaveURL(/\/loeb\/resultater\/[\da-f-]+$/);
+      await expect(reflection).toBeHidden();
+    });
+
+    await evidence.step('Unlock the still-protected diary to read the run reflection', async () => {
+      const editor = await openDiaryEditor(page, diaryCode, evidence);
+      await expect(editor).toBeVisible();
+      const savedReflections = page.getByRole('region', { name: 'Træningsrefleksioner' });
+      await expect(savedReflections).toContainText('Min energi under løbeturen var middel. Løbeturen føltes meget god.');
+      await savedReflections.scrollIntoViewIfNeeded();
+      await evidence.screenshot('diary-reflection-running-saved');
+    });
+  } finally {
+    await updateDiaryProtection(diaryCode, null);
+  }
 });
 
 test('add, replace and remove a private photo for a manual strength exercise', async ({ page, evidence }, testInfo) => {
@@ -1708,6 +1808,7 @@ test('find a catalog exercise and save a timed workout', async ({ page, evidence
     await evidence.screenshot('strength-expanded-catalog-active-duration');
     await page.getByRole('button', { name: 'Gem og afslut træning' }).click();
     await page.getByRole('dialog', { name: 'Afslut træning?' }).getByRole('button', { name: 'Gem træning' }).click();
+    await trainingReflection(page).getByRole('button', { name: 'Spring over' }).click();
     await expect(page.getByRole('heading', { name: program })).toBeVisible();
 
     await page.getByRole('link', { name: 'Start træning', exact: true }).click();
@@ -1767,6 +1868,7 @@ test('enter a weight and reuse personal catalog history across programs', async 
     await card.getByRole('checkbox').check();
     await finish.click();
     await page.getByRole('dialog', { name: 'Afslut træning?' }).getByRole('button', { name: 'Gem træning' }).click();
+    await trainingReflection(page).getByRole('button', { name: 'Spring over' }).click();
     await expect(page.getByRole('heading', { name: program })).toBeVisible();
   });
 

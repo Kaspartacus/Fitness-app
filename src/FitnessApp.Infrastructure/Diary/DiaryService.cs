@@ -12,6 +12,8 @@ public sealed class DiaryService(FitnessDbContext db, TimeProvider clock, DiaryO
     DiaryCipher cipher, UserManager<ApplicationUser> users) : IDiaryService
 {
     private readonly PasswordHasher<DiaryProtection> hasher = new();
+    private static readonly string[] EnergyLevels = ["meget lav", "lav", "middel", "høj", "meget høj"];
+    private static readonly string[] ExperienceLevels = ["meget dårlig", "dårlig", "okay", "god", "meget god"];
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
 
     private async Task<T> Serialized<T>(string owner, Func<Task<T>> operation, CancellationToken ct)
@@ -154,19 +156,60 @@ public sealed class DiaryService(FitnessDbContext db, TimeProvider clock, DiaryO
         if (!await Allowed(owner, session, grant, await Protection(owner, ct), ct)) return new DiaryResult<IReadOnlyList<DiaryDate>>(DiaryStatus.Locked);
         if (year is < 1 or > 9998 || month is < 1 or > 12) return new DiaryResult<IReadOnlyList<DiaryDate>>(DiaryStatus.Invalid);
         var first = new DateOnly(year, month, 1); var next = first.AddMonths(1);
-        var rows = await db.DiaryEntries.AsNoTracking().Where(x => x.UserId == owner && x.Date >= first && x.Date < next && x.ExpiresAtUtc > Now)
-            .OrderByDescending(x => x.Date).Select(x => new DiaryDate(x.Date, x.Version)).ToListAsync(ct);
-        return new DiaryResult<IReadOnlyList<DiaryDate>>(DiaryStatus.Success, rows);
+        var now = Now;
+        var rows = await db.DiaryEntries.AsNoTracking().Where(x => x.UserId == owner && x.Date >= first && x.Date < next && x.ExpiresAtUtc > now)
+            .Select(x => new DiaryDate(x.Date, x.Version)).ToListAsync(ct);
+        var reflectionDates = await RetainedReflections(owner, now).Where(x => x.Date >= first && x.Date < next)
+            .Select(x => x.Date!.Value).Distinct().ToListAsync(ct);
+        var reflectionOnly = reflectionDates.Except(rows.Select(x => x.Date)).Select(date => new DiaryDate(date, Guid.Empty));
+        return new DiaryResult<IReadOnlyList<DiaryDate>>(DiaryStatus.Success,
+            rows.Concat(reflectionOnly).OrderByDescending(x => x.Date).ToArray());
     }, ct);
     public Task<DiaryResult<DiaryEntryData>> ReadAsync(string owner, string session, string? grant, DateOnly date, CancellationToken ct) => Serialized(owner, async () =>
     {
         if (!await Allowed(owner, session, grant, await Protection(owner, ct), ct)) return new DiaryResult<DiaryEntryData>(DiaryStatus.Locked);
-        var row = await db.DiaryEntries.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == owner && x.Date == date && x.ExpiresAtUtc > Now, ct);
-        return row is null ? new DiaryResult<DiaryEntryData>(DiaryStatus.NotFound) : Decode(row);
+        var now = Now;
+        var row = await db.DiaryEntries.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == owner && x.Date == date && x.ExpiresAtUtc > now, ct);
+        var reflections = await ReflectionsForDay(owner, date, now, ct);
+        return row is null && reflections.Length == 0 ? new(DiaryStatus.NotFound) : DecodeDay(owner, date, row, reflections);
     }, ct);
-    private DiaryResult<DiaryEntryData> Decode(DiaryEntry row)
+
+    private IQueryable<DiaryReflectionReceipt> RetainedReflections(string owner, DateTime now) =>
+        db.DiaryReflectionReceipts.AsNoTracking().Where(x =>
+            x.UserId == owner && x.Date != null && x.Ciphertext != null && x.ExpiresAtUtc > now);
+
+    private Task<DiaryReflectionReceipt[]> ReflectionsForDay(string owner, DateOnly date, DateTime now, CancellationToken ct) =>
+        RetainedReflections(owner, now).Where(x => x.Date == date).OrderBy(x => x.Activity).ThenBy(x => x.ActivityId).ToArrayAsync(ct);
+
+    private static Guid GetDeletionVersion(Guid noteVersion, DiaryReflectionReceipt[] sortedReflections)
     {
-        try { return new(DiaryStatus.Success, new(row.Date, cipher.Decrypt(row.UserId, row.Date, row.Ciphertext), row.Version)); }
+        if (sortedReflections.Length == 0) return noteVersion;
+
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> identity = stackalloc byte[17];
+        noteVersion.TryWriteBytes(identity[1..]);
+        hash.AppendData(identity[1..]);
+        foreach (var reflection in sortedReflections)
+        {
+            identity[0] = (byte)reflection.Activity;
+            reflection.ActivityId.TryWriteBytes(identity[1..]);
+            hash.AppendData(identity);
+        }
+        return new Guid(hash.GetHashAndReset().AsSpan(0, 16));
+    }
+
+    private DiaryResult<DiaryEntryData> DecodeDay(string owner, DateOnly date, DiaryEntry? row, DiaryReflectionReceipt[] reflections)
+    {
+        try
+        {
+            var text = row is null ? "" : cipher.Decrypt(owner, date, row.Ciphertext);
+            var noteVersion = row?.Version ?? Guid.Empty;
+            return new(DiaryStatus.Success, new(date, text, noteVersion)
+            {
+                DeletionVersion = GetDeletionVersion(noteVersion, reflections),
+                TrainingReflections = reflections.Select(x => cipher.DecryptReflection(owner, date, x.Activity, x.ActivityId, x.Ciphertext!)).ToArray()
+            });
+        }
         catch (CryptographicException) { return new(DiaryStatus.Unavailable); } // Never replace unreadable content or reveal provider messages.
     }
     public Task<DiaryResult<DiaryEntryData>> SaveAsync(string owner, string session, string? grant, DateOnly date, string? text, Guid? version, CancellationToken ct) => Serialized(owner, async () =>
@@ -174,30 +217,149 @@ public sealed class DiaryService(FitnessDbContext db, TimeProvider clock, DiaryO
         if (!await Allowed(owner, session, grant, await Protection(owner, ct), ct)) return new DiaryResult<DiaryEntryData>(DiaryStatus.Locked);
         if (text is null || text.Length > DiaryRules.MaximumTextLength)
             return new DiaryResult<DiaryEntryData>(DiaryStatus.Invalid);
+        var now = Now;
         var row = await db.DiaryEntries.SingleOrDefaultAsync(x => x.UserId == owner && x.Date == date, ct);
-        if (row is not null && (row.Version != version || row.ExpiresAtUtc <= Now) || row is null && version is not null)
+        var liveEntry = row is not null && row.ExpiresAtUtc > now ? row : null;
+        var reflections = await ReflectionsForDay(owner, date, now, ct);
+        var reflectionOnly = version == Guid.Empty && liveEntry is null && reflections.Length > 0;
+        if (!reflectionOnly && (row is not null && (liveEntry is null || row.Version != version) || row is null && version is not null))
             return new DiaryResult<DiaryEntryData>(DiaryStatus.Conflict);
-        if (row is not null && Decode(row).Status != DiaryStatus.Success) return new DiaryResult<DiaryEntryData>(DiaryStatus.Unavailable);
-        if (row is null)
+
+        var current = DecodeDay(owner, date, liveEntry, reflections);
+        if (current.Value is null) return current;
+        if (liveEntry is null)
         {
-            var (today, zone) = await LocalDay(owner, ct);
-            if (date > today || DiaryRules.ExpiryDate(date) <= today)
-                return new DiaryResult<DiaryEntryData>(DiaryStatus.Invalid);
-            var expiry = DiaryRules.ExpiryDate(date).ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
-            // Midnight may be skipped in some timezones. Expire at the first valid local instant.
-            while (zone.IsInvalidTime(expiry)) expiry = expiry.AddMinutes(1);
-            row = new() { UserId = owner, Date = date, ExpiresAtUtc = TimeZoneInfo.ConvertTimeToUtc(expiry, zone) };
-            db.DiaryEntries.Add(row);
+            DateTime expiry;
+            if (reflectionOnly)
+            {
+                expiry = reflections.Max(x => x.ExpiresAtUtc);
+            }
+            else
+            {
+                var (today, zone) = await LocalDay(owner, ct);
+                if (date > today || DiaryRules.ExpiryDate(date) <= today)
+                    return new DiaryResult<DiaryEntryData>(DiaryStatus.Invalid);
+                expiry = ExpiryUtc(date, zone);
+            }
+            if (row is null)
+            {
+                row = new() { UserId = owner, Date = date };
+                db.DiaryEntries.Add(row);
+            }
+            row.ExpiresAtUtc = expiry;
         }
-        row.Ciphertext = cipher.Encrypt(owner, date, text); row.Version = Guid.NewGuid();
+        var savedEntry = row!;
+        savedEntry.Ciphertext = cipher.Encrypt(owner, date, text);
+        savedEntry.Version = Guid.NewGuid();
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateException) { return new DiaryResult<DiaryEntryData>(DiaryStatus.Conflict); }
-        return new DiaryResult<DiaryEntryData>(DiaryStatus.Success, new(date, text, row.Version));
+        return new DiaryResult<DiaryEntryData>(DiaryStatus.Success, current.Value with
+        {
+            Text = text,
+            Version = savedEntry.Version,
+            DeletionVersion = GetDeletionVersion(savedEntry.Version, reflections)
+        });
     }, ct);
+
+    public Task<DiaryStatus> SaveTrainingReflectionAsync(string owner, DiaryTrainingActivity activity, Guid activityId,
+        int energy, int experience, CancellationToken ct) => Serialized(owner, async () =>
+    {
+        if (activityId == Guid.Empty || !Enum.IsDefined(activity) || energy is < 1 or > 5 || experience is < 1 or > 5)
+        {
+            return DiaryStatus.Invalid;
+        }
+
+        try
+        {
+            // The workout has already been saved. This write never reads protection or existing diary content.
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            var (today, zone) = await LocalDay(owner, ct);
+            var source = await FindReflectionSourceAsync(owner, activity, activityId, zone, ct);
+            if (source is null)
+            {
+                return DiaryStatus.NotFound;
+            }
+
+            var (sourceId, date) = source.Value;
+            if (await db.DiaryReflectionReceipts.AnyAsync(x =>
+                    x.UserId == owner && x.Activity == activity && x.ActivityId == sourceId, ct))
+            {
+                return DiaryStatus.Success;
+            }
+
+            if (date > today || DiaryRules.ExpiryDate(date) <= today)
+            {
+                return DiaryStatus.Unavailable;
+            }
+
+            var reflection = activity == DiaryTrainingActivity.Strength
+                ? $"Min energi under styrketræningen var {EnergyLevels[energy - 1]}. Træningen føltes {ExperienceLevels[experience - 1]}."
+                : $"Min energi under løbeturen var {EnergyLevels[energy - 1]}. Løbeturen føltes {ExperienceLevels[experience - 1]}.";
+            db.DiaryReflectionReceipts.Add(new()
+            {
+                UserId = owner,
+                Activity = activity,
+                ActivityId = sourceId,
+                Date = date,
+                Ciphertext = cipher.EncryptReflection(owner, date, activity, sourceId, reflection),
+                ExpiresAtUtc = ExpiryUtc(date, zone)
+            });
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return DiaryStatus.Success;
+        }
+        catch (Exception exception) when (exception is CryptographicException or DbUpdateException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            // The write-only result does not disclose diary state or storage errors.
+            return DiaryStatus.Unavailable;
+        }
+    }, ct);
+
+    private async Task<(Guid Id, DateOnly Date)?> FindReflectionSourceAsync(string owner, DiaryTrainingActivity activity,
+        Guid activityId, TimeZoneInfo zone, CancellationToken ct)
+    {
+        if (activity == DiaryTrainingActivity.Strength)
+        {
+            var workout = await db.CompletedWorkouts.Where(x => x.UserId == owner && x.CompletionId == activityId)
+                .Select(x => new { x.Id, x.CompletedAt }).SingleOrDefaultAsync(ct);
+            return workout is null ? null : (workout.Id, DateOnly.FromDateTime(
+                TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(workout.CompletedAt, DateTimeKind.Utc), zone)));
+        }
+
+        var result = await db.RunningResults.Where(x => x.UserId == owner && x.Id == activityId)
+            .Select(x => new { x.Id, x.Date }).SingleOrDefaultAsync(ct);
+        return result is null ? null : (result.Id, result.Date);
+    }
+
+    private static DateTime ExpiryUtc(DateOnly date, TimeZoneInfo zone)
+    {
+        var expiry = DiaryRules.ExpiryDate(date).ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
+        // Midnight may be skipped in some timezones. Expire at the first valid local instant.
+        while (zone.IsInvalidTime(expiry)) expiry = expiry.AddMinutes(1);
+        return TimeZoneInfo.ConvertTimeToUtc(expiry, zone);
+    }
+
     public Task<DiaryResult<bool>> DeleteAsync(string owner, string session, string? grant, DateOnly date, Guid version, CancellationToken ct) => Serialized(owner, async () =>
     {
         if (!await Allowed(owner, session, grant, await Protection(owner, ct), ct)) return new DiaryResult<bool>(DiaryStatus.Locked);
-        var count = await db.DiaryEntries.Where(x => x.UserId == owner && x.Date == date && x.Version == version && x.ExpiresAtUtc > Now).ExecuteDeleteAsync(ct);
-        return new DiaryResult<bool>(count == 1 ? DiaryStatus.Success : DiaryStatus.Conflict, count == 1);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var now = Now;
+        var entries = db.DiaryEntries.Where(x => x.UserId == owner && x.Date == date && x.ExpiresAtUtc > now);
+        var noteVersion = await entries.Select(x => (Guid?)x.Version).SingleOrDefaultAsync(ct);
+        var reflections = await ReflectionsForDay(owner, date, now, ct);
+        if (noteVersion is null && reflections.Length == 0 || version != GetDeletionVersion(noteVersion ?? Guid.Empty, reflections))
+        {
+            return new DiaryResult<bool>(DiaryStatus.Conflict);
+        }
+
+        if (noteVersion is not null)
+            await entries.ExecuteDeleteAsync(ct);
+
+        // Erase the reflection while keeping its expiring duplicate protection.
+        await db.DiaryReflectionReceipts.Where(x => x.UserId == owner && x.Date == date)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Date, (DateOnly?)null)
+                .SetProperty(x => x.Ciphertext, (string?)null), ct);
+        await transaction.CommitAsync(ct);
+        return new DiaryResult<bool>(DiaryStatus.Success, true);
     }, ct);
 }

@@ -40,9 +40,33 @@ internal static class DiaryEndpoints
             Reply(await service.SaveAsync(Owner(context), Session(context), Grant(context), date, request.Text, request.Version, ct), Map));
         group.MapDelete("/entries/{date}/{version:guid}", async (DateOnly date, Guid version, HttpContext context, IDiaryService service, CancellationToken ct) =>
             Reply(await service.DeleteAsync(Owner(context), Session(context), Grant(context), date, version, ct), x => x));
+        group.MapPost("/training-reflections", SaveTrainingReflectionAsync);
         return endpoints;
     }
-    private static DiaryEntryResponse Map(DiaryEntryData entry) => new(entry.Date, entry.Text, entry.Version);
+
+    private static async Task<IResult> SaveTrainingReflectionAsync(SaveTrainingReflectionRequest request,
+        HttpContext context, IDiaryService service, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(Session(context)))
+        {
+            return Results.Unauthorized();
+        }
+
+        var status = await service.SaveTrainingReflectionAsync(Owner(context), (DiaryTrainingActivity)request.Activity,
+            request.ActivityId, request.Energy, request.Experience, ct);
+        return status switch
+        {
+            DiaryStatus.Success => Results.NoContent(),
+            DiaryStatus.Invalid => Results.BadRequest(),
+            DiaryStatus.NotFound => Results.NotFound(),
+            _ => Results.StatusCode(StatusCodes.Status503ServiceUnavailable)
+        };
+    }
+    private static DiaryEntryResponse Map(DiaryEntryData entry) => new(entry.Date, entry.Text, entry.Version)
+    {
+        DeletionVersion = entry.DeletionVersion,
+        TrainingReflections = entry.TrainingReflections
+    };
     private static IResult Reply<T, TResponse>(DiaryResult<T> result, Func<T, TResponse> map) => result.Status switch
     {
         DiaryStatus.Success => Results.Ok(map(result.Value!)),

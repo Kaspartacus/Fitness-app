@@ -40,7 +40,8 @@
                 {
                     <form @onsubmit="UnlockAsync" @onsubmit:preventDefault>
                         <label for="diary-unlock">Dagbogskode</label>
-                        <input id="diary-unlock" type="@(showCode ? "text" : "password")" maxlength="128" autocomplete="off" @bind="code" disabled="@busy" />
+                        <input id="diary-unlock" type="@(showCode ? "text" : "password")" maxlength="128" autocomplete="off"
+                               @bind="code" @bind:event="oninput" disabled="@busy" />
                         <button type="button" class="strength-text-action" @onclick="ToggleCode">@(showCode ? "Skjul kode" : "Vis kode")</button>
                         <button type="submit" class="strength-primary-button" disabled="@(busy || code.Length == 0)">Lås op</button>
                     </form>
@@ -67,13 +68,23 @@
                     <div class="diary-editor-meta"><span role="status">@(Dirty ? "Ikke gemt · kladden er kun i denne fane" : saved ? "Gemt" : "Ingen gemt side endnu")</span><span>@text.Length.ToString("N0", Danish) / 12.000</span></div>
                     <div class="diary-actions">
                         <button class="strength-primary-button" @onclick="RequestSave" disabled="@(busy || !Dirty || text.Length > 12000)">@(busy ? "Arbejder…" : "Gem")</button>
-                        @if (version is not null)
+                        @if (deletionVersion is not null)
                         {
                             <button class="strength-secondary-button" @onclick="RequestDelete" disabled="@busy">Slet side</button>
                             <button class="strength-text-action" @onclick="ReloadEntry" disabled="@busy">Genindlæs gemt version</button>
                         }
                     </div>
                 </section>
+                @if (trainingReflections.Count > 0)
+                {
+                    <section class="diary-card" aria-labelledby="diary-training-reflections-title">
+                        <h2 id="diary-training-reflections-title">Træningsrefleksioner</h2>
+                        @foreach (var reflection in trainingReflections)
+                        {
+                            <p data-diary-private-text>@reflection</p>
+                        }
+                    </section>
+                }
                 <section class="diary-card" aria-labelledby="diary-browse-title">
                     <h2 id="diary-browse-title">Dine dage</h2>
                     <div class="diary-browse-controls">
@@ -98,10 +109,10 @@
 <ModalDialog IsOpen="@(dialog == "discard")" Title="Forlad din kladde?" Description="Dine ændringer er ikke gemt. Hvis du fortsætter, bliver kladden slettet fra denne fane." Destructive="true" OnDismiss="CloseDialog">
     <div class="diary-actions"><button class="strength-secondary-button" @onclick="CloseDialog">Bliv her</button><button class="strength-primary-button" @onclick="DiscardAsync">Fortsæt uden at gemme</button></div>
 </ModalDialog>
-<ModalDialog IsOpen="@(dialog == "delete")" Title="Slet denne dagbogsside?" Description="Den gemte side og eventuelle ugemte ændringer fjernes. Handlingen kan ikke fortrydes." Destructive="true" OnDismiss="CloseDialog">
+<ModalDialog IsOpen="@(dialog == "delete")" Title="Slet denne dagbogsside?" Description="Den gemte tekst, eventuelle træningsrefleksioner og ugemte ændringer fjernes. Handlingen kan ikke fortrydes." Destructive="true" OnDismiss="CloseDialog">
     <div class="diary-actions"><button class="strength-secondary-button" @onclick="CloseDialog" disabled="@busy">Behold siden</button><button class="strength-primary-button" @onclick="DeleteAsync" disabled="@busy">Slet side</button></div>
 </ModalDialog>
-<ModalDialog IsOpen="@(dialog == "save")" Title="Gem ændringer på denne dato?" Description="Den gemte version bliver erstattet med dine ændringer." OnDismiss="CloseDialog">
+<ModalDialog IsOpen="@(dialog == "save")" Title="Gem ændringer på denne dato?" Description="Din gemte tekst bliver erstattet med dine ændringer." OnDismiss="CloseDialog">
     <div class="diary-actions"><button class="strength-secondary-button" @onclick="CloseDialog" disabled="@busy">Fortsæt med at skrive</button><button class="strength-primary-button" @onclick="SaveAsync" disabled="@busy">Gem ændringer</button></div>
 </ModalDialog>
 <ModalDialog IsOpen="@(dialog == "protection")" Title="Dagbogskode" OnDismiss="CloseDialog" DismissOnBackdrop="@(!busy)" DismissOnEscape="@(!busy)">
@@ -132,8 +143,9 @@
     private static readonly CultureInfo Danish = CultureInfo.GetCultureInfo("da-DK");
     private DiaryStatusResponse? state;
     private DiaryDateResponse[] dates = [];
+    private IReadOnlyList<string> trainingReflections = [];
     private DateOnly selected, month;
-    private Guid? version;
+    private Guid? version, deletionVersion;
     private string text = "", baseline = "", code = "", currentCode = "", newCode = "", confirmation = "", accountPassword = "";
     private string? error, dialog, dialogError;
     private bool loading = true, busy, saved, showCode, disposed, skipNavigation;
@@ -268,7 +280,10 @@
         if (sequence != contentGeneration || disposed) return;
         if (manageBusy) busy = false;
         if (result.Succeeded && result.Value is { } entry)
-        { selected = date; text = baseline = entry.Text; version = entry.Version; saved = true; }
+        {
+            selected = date;
+            ShowEntry(entry);
+        }
         else if (result.Status == 404)
         {
             if (state is { } bounds && (date < bounds.MinimumNewEntryDate || date > bounds.Today))
@@ -276,14 +291,32 @@
                 error = "Datoen kan ikke bruges til en ny dagbogsside. Vælg en dato inden for datovælgerens grænser.";
                 return;
             }
-            selected = date; text = baseline = ""; version = null; saved = false;
+            selected = date;
+            ClearEntry();
         }
         else error = result.Error;
     }
     private Task ReloadEntry() => Guard(() => LoadEntryAsync(selected));
+    private void ShowEntry(DiaryEntryResponse entry)
+    {
+        text = baseline = entry.Text;
+        trainingReflections = entry.TrainingReflections;
+        version = entry.Version;
+        deletionVersion = entry.DeletionVersion ?? entry.Version;
+        saved = true;
+    }
+
+    private void ClearEntry()
+    {
+        text = baseline = "";
+        trainingReflections = [];
+        version = deletionVersion = null;
+        saved = false;
+    }
+
     private Task RequestSave()
     {
-        if (version is null) return SaveAsync();
+        if (version is null || version == Guid.Empty) return SaveAsync();
         dialog = "save";
         return Task.CompletedTask;
     }
@@ -295,18 +328,18 @@
         if (sequence != contentGeneration || disposed) return;
         busy = false; dialog = null;
         if (result.Succeeded && result.Value is { } entry)
-        { text = baseline = entry.Text; version = entry.Version; saved = true; await LoadDatesAsync(); }
+        { ShowEntry(entry); await LoadDatesAsync(); }
         else error = result.Error;
     }
     private void RequestDelete() => dialog = "delete";
     private async Task DeleteAsync()
     {
-        if (busy || version is not { } existing) return;
+        if (busy || deletionVersion is not { } existing) return;
         busy = true; error = null; var sequence = contentGeneration;
         var result = await DiaryApi.DeleteAsync(selected, existing);
         if (sequence != contentGeneration || disposed) return;
         busy = false; dialog = null;
-        if (result.Succeeded) { text = baseline = ""; version = null; saved = false; await LoadDatesAsync(); }
+        if (result.Succeeded) { ClearEntry(); await LoadDatesAsync(); }
         else error = result.Error;
     }
     private Task Guard(Func<Task> action)
@@ -332,7 +365,7 @@
     private Task RequestLock() => Guard(() => DiaryApi.LockAsync());
     private void HandleLocked()
     {
-        contentGeneration++; text = baseline = ""; version = null; dates = []; saved = false; busy = false;
+        contentGeneration++; ClearEntry(); dates = []; busy = false;
         dialog = null; pending = null; ClearSecrets();
         if (state is { } s) state = s with { Unlocked = false };
         privacyKey = Guid.NewGuid();
@@ -355,7 +388,7 @@
     public async ValueTask DisposeAsync()
     {
         disposed = true; DiaryApi.Locked -= HandleLocked; contentGeneration++;
-        text = baseline = ""; dates = []; ClearSecrets();
+        ClearEntry(); dates = []; ClearSecrets();
         _ = ObserveCloseLockAsync(DiaryApi.LockAsync());
         try { await JS.InvokeVoidAsync("fitnessDiary.stop", observerKey); }
         catch (JSException) { }
