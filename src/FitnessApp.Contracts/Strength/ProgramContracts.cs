@@ -69,6 +69,7 @@ public sealed class CompletedExerciseRequest
     public bool IsCompleted { get; set; }
     public int? DurationSeconds { get; set; }
     public string? Note { get; set; }
+    public string? ReplacementCatalogExerciseId { get; set; }
 }
 
 public sealed record CompletedWorkoutExerciseResponse(string Name, decimal Weight, int Sets, int Repetitions,

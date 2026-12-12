@@ -1304,6 +1304,7 @@ a:focus-visible {
     .strength-weight-stepper { grid-column: 1 / -1; }
 }
 .strength-app .strength-active-note { margin: 0.6rem 0 0; color: var(--color-label); font-size: 0.82rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.strength-active-swap { display: block; min-height: 2.75rem; padding-inline: 0; }
 .strength-active-comment {
     display: block;
     width: 100%;

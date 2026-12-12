@@ -34,6 +34,10 @@
                         <StrengthExerciseImage Name="@log.Name" ProgramId="ProgramId" ExerciseId="log.ProgramExerciseId"
                                                CatalogExerciseId="@log.CatalogExerciseId" HasPhoto="log.HasPhoto" />
                     </div>
+                    <button class="strength-text-action strength-active-swap" type="button" aria-haspopup="dialog"
+                            aria-label="@($"Skift øvelse for {log.Name}")" disabled="@busy" @onclick="() => OpenExerciseSwap(log)">
+                        Skift øvelse
+                    </button>
                     <div class="strength-stepper-grid">
                         @if (log.DurationSeconds is { } duration)
                         {
@@ -93,6 +97,20 @@
             <button class="strength-primary-button" type="button" @onclick="SaveComment">Gem kommentar</button>
         </div>
     </ModalDialog>
+    <ModalDialog IsOpen="@(swapExercise is not null && pendingReplacement is null)" Title="@($"Skift {swapExercise?.Name}")"
+                 Description="Vælg en øvelse til dette pas. Dit program ændres ikke."
+                 InitialFocusSelector="#strength-catalog-search" OnDismiss="CloseExerciseSwap">
+        <StrengthExerciseCatalog ExcludedExerciseId="@(swapExercise?.CatalogExerciseId)" Selected="SelectReplacement" />
+    </ModalDialog>
+    <ModalDialog IsOpen="@(pendingReplacement is not null)" Title="Bekræft øvelsesskift"
+                 Description="Værdier, kommentar og færdigmarkering for den aktuelle øvelse nulstilles ved skift."
+                 InitialFocusSelector="[data-modal-cancel]" OnDismiss="CloseExerciseSwap">
+        <p>Skift fra <strong>@(swapExercise?.Name)</strong> til <strong>@(pendingReplacement?.Name)</strong> i dette pas.</p>
+        <div class="app-modal-actions">
+            <button type="button" class="strength-quiet-button" data-modal-cancel @onclick="CloseExerciseSwap">Behold øvelsen</button>
+            <button type="button" class="strength-primary-button" @onclick="ConfirmExerciseSwap">Skift øvelse</button>
+        </div>
+    </ModalDialog>
     <ModalDialog IsOpen="@confirmFinish" Title="Afslut træning?" Description="Din gennemførte træning gemmes, så den kan bruges som seneste præstation næste gang." InitialFocusSelector="[data-modal-cancel]" DismissOnBackdrop="@(!busy)" DismissOnEscape="@(!busy)" ShowCloseButton="@(!busy)" OnDismiss="CloseFinish">
         <div class="app-modal-actions">
             <button class="strength-quiet-button" type="button" data-modal-cancel @onclick="CloseFinish" disabled="@busy">Bliv i træning</button>
@@ -123,6 +141,8 @@
     private List<WorkoutLog> logs = [];
     private WorkoutLog? commentExercise;
     private string? commentDraft;
+    private WorkoutLog? swapExercise;
+    private CatalogExerciseResponse? pendingReplacement;
     private bool loading;
     private bool busy;
     private bool confirmFinish;
@@ -158,6 +178,7 @@
     private async Task LoadAsync()
     {
         CloseComment();
+        CloseExerciseSwap();
         reflectionOpen = false;
         loading = true; error = null; saveError = null;
         var result = await Programs.GetWorkoutAsync(ProgramId, WorkoutId);
@@ -168,6 +189,30 @@
             completionId = Guid.NewGuid();
             hasActiveDraft = true;
         }
+    }
+
+    private void OpenExerciseSwap(WorkoutLog exercise)
+    {
+        swapExercise = exercise;
+        pendingReplacement = null;
+    }
+
+    private void SelectReplacement(CatalogExerciseResponse exercise) => pendingReplacement = exercise;
+
+    private void ConfirmExerciseSwap()
+    {
+        if (swapExercise is { } source && pendingReplacement is { } replacement)
+        {
+            logs[logs.IndexOf(source)] = source.ReplaceWith(replacement);
+        }
+
+        CloseExerciseSwap();
+    }
+
+    private void CloseExerciseSwap()
+    {
+        swapExercise = null;
+        pendingReplacement = null;
     }
 
     private void OpenComment(WorkoutLog exercise)
@@ -215,7 +260,8 @@
             {
                 ProgramExerciseId = log.ProgramExerciseId, Name = log.Name, Weight = log.Weight,
                 Sets = log.Sets, Repetitions = log.Repetitions, IsCompleted = log.IsCompleted,
-                DurationSeconds = log.DurationSeconds, Note = log.Note
+                DurationSeconds = log.DurationSeconds, Note = log.Note,
+                ReplacementCatalogExerciseId = log.ReplacementCatalogExerciseId
             }).ToList()
         };
         var result = await Programs.CompleteWorkoutAsync(ProgramId, WorkoutId, request);
@@ -300,16 +346,17 @@
     private static string FormatWeight(decimal weight) => weight.ToString("0.##", WeightNumberFormat);
     private static string PerformanceLabel(WorkoutLog log)
     {
+        var sourceLabel = log.HasSwapped ? "Dette pas" : "Plan";
         if (log.PlannedDurationSeconds is { } plannedDuration)
         {
             return log.PreviousDurationSeconds is { } previousDuration
                 ? $"Sidst: {log.PreviousSets} × {StrengthDurationInput.Format(previousDuration)}"
-                : $"Plan: {log.PlannedSets} × {StrengthDurationInput.Format(plannedDuration)}";
+                : $"{sourceLabel}: {log.PlannedSets} × {StrengthDurationInput.Format(plannedDuration)}";
         }
 
         return log.PreviousWeight is { } weight
             ? $"Sidst: {FormatWeight(weight)} kg · {log.PreviousSets} × {log.PreviousRepetitions}"
-            : $"Plan: {FormatWeight(log.PlannedWeight)} kg · {log.PlannedSets} × {log.PlannedRepetitions}";
+            : $"{sourceLabel}: {FormatWeight(log.PlannedWeight)} kg · {log.PlannedSets} × {log.PlannedRepetitions}";
     }
     public void Dispose() => timer?.Dispose();
 
@@ -317,6 +364,9 @@
     {
         public Guid ProgramExerciseId { get; } = exercise.Id;
         public string? CatalogExerciseId { get; } = exercise.CatalogExerciseId;
+        private string? OriginalCatalogExerciseId { get; init; } = exercise.CatalogExerciseId;
+        public string? ReplacementCatalogExerciseId => CatalogExerciseId == OriginalCatalogExerciseId ? null : CatalogExerciseId;
+        public bool HasSwapped { get; private init; }
         public bool HasPhoto { get; } = exercise.HasPhoto;
         public string Name { get; } = exercise.Name;
         public string? Note { get; set; } = exercise.Note;
@@ -334,5 +384,16 @@
         public int Repetitions { get; set; } = exercise.Repetitions;
         public int? DurationSeconds { get; set; } = exercise.DurationSeconds;
         public bool IsCompleted { get; set; }
+
+        public WorkoutLog ReplaceWith(CatalogExerciseResponse replacement) => new(new ActiveExerciseResponse(
+            ProgramExerciseId, replacement.Name, 0, 3, replacement.IsTimed ? 1 : 10, null, null, null, null)
+            {
+                CatalogExerciseId = replacement.Id,
+                DurationSeconds = replacement.IsTimed ? 30 : null
+            })
+            {
+                OriginalCatalogExerciseId = OriginalCatalogExerciseId,
+                HasSwapped = true
+            };
     }
 }

@@ -71,6 +71,7 @@ public sealed class CompletedWorkoutExercise
     public bool IsCompleted { get; set; }
     public string? Note { get; set; }
     public string? CatalogExerciseId { get; set; }
+    public bool WasSubstituted { get; set; }
     public int? DurationSeconds { get; set; }
     public int Position { get; set; }
 }
