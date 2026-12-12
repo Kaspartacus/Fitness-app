@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using FitnessApp.Client.Authentication;
 using FitnessApp.Contracts.Diary;
@@ -63,6 +64,22 @@ public sealed class DiaryClient : IDisposable
     public Task<DiaryReply<DiaryEntryResponse>> ReadAsync(DateOnly date) => SendAsync<DiaryEntryResponse>(HttpMethod.Get, $"entries/{date:yyyy-MM-dd}");
     public Task<DiaryReply<DiaryEntryResponse>> SaveAsync(DateOnly date, string text, Guid? version) => SendAsync<DiaryEntryResponse>(HttpMethod.Put, $"entries/{date:yyyy-MM-dd}", new SaveDiaryRequest(text, version));
     public Task<DiaryReply<bool>> DeleteAsync(DateOnly date, Guid version) => SendAsync<bool>(HttpMethod.Delete, $"entries/{date:yyyy-MM-dd}/{version}");
+    public async Task<HttpStatusCode> SaveTrainingReflectionAsync(SaveTrainingReflectionRequest reflection)
+    {
+        var authGeneration = authentication.Generation;
+        try
+        {
+            // Reflection writes its own protected record and never sends or changes the diary unlock grant.
+            using var response = await clients.CreateClient(AuthenticationClient.ClientName)
+                .PostAsJsonAsync("api/diary/training-reflections", reflection);
+            return authGeneration == authentication.Generation ? response.StatusCode : HttpStatusCode.ServiceUnavailable;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
+        {
+            return HttpStatusCode.ServiceUnavailable;
+        }
+    }
+
     private async Task<DiaryReply<T>> SendAsync<T>(HttpMethod method, string path, object? body = null)
     {
         var started = epoch; var authGeneration = authentication.Generation;

@@ -24,6 +24,7 @@ window.fitnessDiary = (() => {
             // Hide content synchronously, including when the runtime or network is unavailable.
             root.hidden = true;
             for (const field of root.querySelectorAll('textarea, input')) field.value = '';
+            for (const paragraph of root.querySelectorAll('[data-diary-private-text]')) paragraph.textContent = '';
             callback.invokeMethodAsync('IdleLock').catch(() => {});
         };
         const checkDeadline = () => {

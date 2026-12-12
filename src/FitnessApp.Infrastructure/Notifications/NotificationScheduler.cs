@@ -66,7 +66,12 @@ public sealed class NotificationScheduler(FitnessDbContext db, ICalendarService 
         if (slot == 4)
         {
             if (!settings.DiaryRemindersEnabled) return null;
-            var entry = await db.DiaryEntries.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == owner && x.Date == date && x.ExpiresAtUtc > clock.GetUtcNow().UtcDateTime, ct);
+            var now = clock.GetUtcNow().UtcDateTime;
+            // A live reflection contains saved text. Suppress the reminder even if the reflection key is unavailable.
+            if (await db.DiaryReflectionReceipts.AsNoTracking().AnyAsync(x =>
+                    x.UserId == owner && x.Date == date && x.Ciphertext != null && x.ExpiresAtUtc > now, ct))
+                return null;
+            var entry = await db.DiaryEntries.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == owner && x.Date == date && x.ExpiresAtUtc > now, ct);
             // No plaintext content flag is persisted; the scheduler decrypts only this one row.
             // A missing encryption key must suppress rather than send a potentially incorrect reminder.
             bool hasContent;

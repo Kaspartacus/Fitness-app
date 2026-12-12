@@ -1,3 +1,5 @@
+using FitnessApp.Application.Diary;
+
 namespace FitnessApp.Infrastructure.Diary;
 
 public sealed class DiaryEntry
@@ -28,4 +30,13 @@ public sealed class DiaryMaintenance
 {
     public int Id { get; set; }
     public DateOnly CompletedOnUtc { get; set; }
+}
+public sealed class DiaryReflectionReceipt
+{
+    public string UserId { get; set; } = "";
+    public DiaryTrainingActivity Activity { get; set; }
+    public Guid ActivityId { get; set; }
+    public DateOnly? Date { get; set; }
+    public string? Ciphertext { get; set; }
+    public DateTime ExpiresAtUtc { get; set; }
 }

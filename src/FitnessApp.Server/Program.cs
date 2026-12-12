@@ -236,26 +236,36 @@ await using (var diaryKeyScope = app.Services.CreateAsyncScope())
 {
     var keyDirectory = diaryKeyScope.ServiceProvider.GetRequiredService<PersistentKeyRingDirectory>().Location;
     var diaryDatabase = diaryKeyScope.ServiceProvider.GetRequiredService<FitnessDbContext>();
-    if ((await diaryDatabase.Database.GetAppliedMigrationsAsync()).Contains("20261021120000_AddPrivateDiary"))
+    var diaryMigrations = await diaryDatabase.Database.GetAppliedMigrationsAsync();
+    if (diaryMigrations.Contains("20261021120000_AddPrivateDiary"))
     {
         const string unavailableKeys = "Existing diary entries require the persistent Data Protection key ring. Restore its backup before starting the server.";
         var now = diaryKeyScope.ServiceProvider.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
         var retainedEntries = diaryDatabase.DiaryEntries.AsNoTracking().Where(entry => entry.ExpiresAtUtc > now);
-        if (await retainedEntries.AnyAsync() && !keyDirectory.EnumerateFiles("key-*.xml").Any())
+        var reflectionsMigrated = diaryMigrations.Contains("20261211194904_AddDiaryTrainingReflections");
+        var retainedReflections = diaryDatabase.DiaryReflectionReceipts.AsNoTracking()
+            .Where(x => x.Date != null && x.Ciphertext != null && x.ExpiresAtUtc > now);
+        if ((await retainedEntries.AnyAsync() || reflectionsMigrated && await retainedReflections.AnyAsync()) &&
+            !keyDirectory.EnumerateFiles("key-*.xml").Any())
             throw new InvalidOperationException(unavailableKeys);
 
         var cipher = diaryKeyScope.ServiceProvider.GetRequiredService<DiaryCipher>();
-        await foreach (var entry in retainedEntries.Select(entry => new { entry.UserId, entry.Date, entry.Ciphertext }).AsAsyncEnumerable())
+        try
         {
-            try
-            {
+            await foreach (var entry in retainedEntries.Select(entry => new { entry.UserId, entry.Date, entry.Ciphertext }).AsAsyncEnumerable())
                 _ = cipher.Decrypt(entry.UserId, entry.Date, entry.Ciphertext);
-            }
-            catch (CryptographicException)
+
+            if (reflectionsMigrated)
             {
-                // Do not retain plaintext or attach cryptographic details to the startup failure.
-                throw new InvalidOperationException(unavailableKeys);
+                await foreach (var reflection in retainedReflections.AsAsyncEnumerable())
+                    _ = cipher.DecryptReflection(reflection.UserId, reflection.Date!.Value, reflection.Activity,
+                        reflection.ActivityId, reflection.Ciphertext!);
             }
+        }
+        catch (CryptographicException)
+        {
+            // Do not retain plaintext or attach cryptographic details to the startup failure.
+            throw new InvalidOperationException(unavailableKeys);
         }
     }
 }

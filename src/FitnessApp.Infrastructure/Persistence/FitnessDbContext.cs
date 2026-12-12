@@ -56,6 +56,7 @@ public sealed class FitnessDbContext(DbContextOptions<FitnessDbContext> options)
     public DbSet<DiaryProtection> DiaryProtections => Set<DiaryProtection>();
     public DbSet<DiaryGrant> DiaryGrants => Set<DiaryGrant>();
     public DbSet<DiaryMaintenance> DiaryMaintenance => Set<DiaryMaintenance>();
+    public DbSet<DiaryReflectionReceipt> DiaryReflectionReceipts => Set<DiaryReflectionReceipt>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -97,6 +98,14 @@ public sealed class FitnessDbContext(DbContextOptions<FitnessDbContext> options)
             entity.HasOne<UserSession>().WithMany().HasForeignKey(x => x.SessionId).OnDelete(DeleteBehavior.Cascade);
         });
         builder.Entity<DiaryMaintenance>().HasKey(x => x.Id);
+        builder.Entity<DiaryReflectionReceipt>(entity =>
+        {
+            entity.HasKey(x => new { x.UserId, x.Activity, x.ActivityId });
+            entity.Property(x => x.UserId).HasMaxLength(450);
+            entity.HasIndex(x => x.ExpiresAtUtc);
+            entity.HasIndex(x => new { x.UserId, x.Date });
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
 
         builder.Entity<StrengthProgram>(entity =>
         {

@@ -7,7 +7,12 @@ public sealed record DiaryState(bool Initialized, bool Protected, bool Unlocked,
     public DateOnly MinimumNewEntryDate { get; init; }
 }
 public sealed record DiaryDate(DateOnly Date, Guid Version);
-public sealed record DiaryEntryData(DateOnly Date, string Text, Guid Version);
+public sealed record DiaryEntryData(DateOnly Date, string Text, Guid Version)
+{
+    public Guid? DeletionVersion { get; init; }
+    public IReadOnlyList<string> TrainingReflections { get; init; } = [];
+}
+public enum DiaryTrainingActivity { Strength = 1, Running = 2 }
 public interface IDiaryService
 {
     Task<DiaryResult<DiaryState>> StateAsync(string owner, string session, string? grant, CancellationToken ct);
@@ -19,5 +24,7 @@ public interface IDiaryService
     Task<DiaryResult<IReadOnlyList<DiaryDate>>> DatesAsync(string owner, string session, string? grant, int year, int month, CancellationToken ct);
     Task<DiaryResult<DiaryEntryData>> ReadAsync(string owner, string session, string? grant, DateOnly date, CancellationToken ct);
     Task<DiaryResult<DiaryEntryData>> SaveAsync(string owner, string session, string? grant, DateOnly date, string? text, Guid? version, CancellationToken ct);
+    Task<DiaryStatus> SaveTrainingReflectionAsync(string owner, DiaryTrainingActivity activity, Guid activityId,
+        int energy, int experience, CancellationToken ct);
     Task<DiaryResult<bool>> DeleteAsync(string owner, string session, string? grant, DateOnly date, Guid version, CancellationToken ct);
 }

@@ -15,7 +15,7 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.3");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.16");
 
             modelBuilder.Entity("FitnessApp.Domain.Calendar.CalendarOccurrenceMove", b =>
                 {
@@ -915,6 +915,36 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                     b.HasKey("UserId");
 
                     b.ToTable("DiaryProtections");
+                });
+
+            modelBuilder.Entity("FitnessApp.Infrastructure.Diary.DiaryReflectionReceipt", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Activity")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("ActivityId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Ciphertext")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly?>("Date")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("UserId", "Activity", "ActivityId");
+
+                    b.HasIndex("ExpiresAtUtc");
+
+                    b.HasIndex("UserId", "Date");
+
+                    b.ToTable("DiaryReflectionReceipts");
                 });
 
             modelBuilder.Entity("FitnessApp.Infrastructure.Notifications.NotificationDelivery", b =>
@@ -1883,6 +1913,15 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                     b.HasOne("FitnessApp.Infrastructure.Persistence.ApplicationUser", null)
                         .WithOne()
                         .HasForeignKey("FitnessApp.Infrastructure.Diary.DiaryProtection", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FitnessApp.Infrastructure.Diary.DiaryReflectionReceipt", b =>
+                {
+                    b.HasOne("FitnessApp.Infrastructure.Persistence.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

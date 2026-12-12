@@ -34,7 +34,10 @@ public sealed class DiaryPrivacyTests
             {
                 MinimumNewEntryDate = minimum
             });
-            if (path.Contains("/entries/")) return Json(new DiaryEntryResponse(today, "Synthetic private entry", Guid.NewGuid()));
+            if (path.Contains("/entries/")) return Json(new DiaryEntryResponse(today, "Synthetic private entry", Guid.NewGuid())
+            {
+                TrainingReflections = ["Synthetic private reflection"]
+            });
             if (path.Contains("/dates/")) return Json(Array.Empty<DiaryDateResponse>());
             if (path.EndsWith("/lock")) lockRequests++;
             return Json(true);
@@ -72,6 +75,10 @@ public sealed class DiaryPrivacyTests
             Assert.All(snapshot.Elements.Where(element => element.Name is "input" or "textarea"), element => Assert.True(element.InsideRoot));
             if (unlocked)
             {
+                var paragraph = Assert.Single(snapshot.Elements,
+                    element => element.Attributes.ContainsKey("data-diary-private-text"));
+                Assert.Equal("p", paragraph.Name);
+                Assert.True(paragraph.InsideRoot);
                 Assert.Equal(minimum.ToString("yyyy-MM-dd"), Assert.Single(snapshot.Elements,
                     element => element.Name == "input" && element.Attributes.GetValueOrDefault("type") == "date").Attributes["min"]);
                 Assert.False(Assert.Single(snapshot.Elements,

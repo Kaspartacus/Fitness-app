@@ -1,0 +1,114 @@
+@using FitnessApp.Contracts.Diary
+@using System.Net
+@inject DiaryClient DiaryApi
+
+<ModalDialog IsOpen="true" Title="Hvordan gik træningen?"
+             Description="Din træning er gemt. Dine svar gemmes automatisk i din private dagbog, når du har valgt begge."
+             ShowCloseButton="false" DismissOnBackdrop="false" DismissOnEscape="@(!saving)" OnDismiss="FinishAsync">
+    <fieldset class="training-reflection-question" disabled="@submitted">
+        <legend>Hvordan var din energi?</legend>
+        <div class="training-reflection-options">
+            @for (var index = 0; index < EnergyLabels.Length; index++)
+            {
+                var level = index + 1;
+                <label class="training-reflection-option">
+                    <input type="radio" name="reflection-energy" checked="@(energy == level)" disabled="@submitted"
+                           @onchange="() => SelectAsync(level, isEnergy: true)" />
+                    <span class="training-reflection-choice">
+                        <span class="training-reflection-face training-reflection-face--@level" aria-hidden="true"></span>
+                        <span>@EnergyLabels[index]</span>
+                    </span>
+                </label>
+            }
+        </div>
+    </fieldset>
+    <fieldset class="training-reflection-question" disabled="@submitted">
+        <legend>Hvordan føltes træningen?</legend>
+        <div class="training-reflection-options">
+            @for (var index = 0; index < ExperienceLabels.Length; index++)
+            {
+                var level = index + 1;
+                <label class="training-reflection-option">
+                    <input type="radio" name="reflection-experience" checked="@(experience == level)" disabled="@submitted"
+                           @onchange="() => SelectAsync(level, isEnergy: false)" />
+                    <span class="training-reflection-choice">
+                        <span class="training-reflection-face training-reflection-face--@level" aria-hidden="true"></span>
+                        <span>@ExperienceLabels[index]</span>
+                    </span>
+                </label>
+            }
+        </div>
+    </fieldset>
+    @if (saving)
+    {
+        <p role="status">Gemmer dine svar i dagbogen…</p>
+    }
+    @if (saveError is not null)
+    {
+        <p class="strength-field-error" role="alert">@saveError</p>
+    }
+    <div class="app-modal-actions">
+        <button class="strength-quiet-button" type="button" disabled="@saving" @onclick="FinishAsync">Spring over</button>
+        @if (saveError is not null)
+        {
+            <button @ref="retryButton" class="strength-primary-button" type="button" @onclick="SaveAsync">Prøv igen</button>
+        }
+    </div>
+</ModalDialog>
+
+@code {
+    private static readonly string[] EnergyLabels = ["Meget lav", "Lav", "Middel", "Høj", "Meget høj"];
+    private static readonly string[] ExperienceLabels = ["Meget dårlig", "Dårlig", "Okay", "God", "Meget god"];
+    private int energy;
+    private int experience;
+    private bool submitted;
+    private bool saving;
+    private bool focusRetry;
+    private string? saveError;
+    private ElementReference retryButton;
+
+    [Parameter, EditorRequired] public DiaryTrainingActivityType Activity { get; set; }
+    [Parameter, EditorRequired] public Guid ActivityId { get; set; }
+    [Parameter, EditorRequired] public EventCallback OnFinished { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusRetry)
+        {
+            focusRetry = false;
+            await retryButton.FocusAsync();
+        }
+    }
+
+    private async Task SelectAsync(int level, bool isEnergy)
+    {
+        if (submitted) return;
+        if (isEnergy) energy = level;
+        else experience = level;
+
+        if (energy > 0 && experience > 0) await SaveAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (saving) return;
+        submitted = true;
+        saving = true;
+        saveError = null;
+        var status = await DiaryApi.SaveTrainingReflectionAsync(new(Activity, ActivityId, energy, experience));
+        saving = false;
+
+        if (status == HttpStatusCode.NoContent)
+        {
+            await FinishAsync();
+            return;
+        }
+
+        saveError = status == HttpStatusCode.TooManyRequests
+            ? "For mange forsøg. Vent lidt, og prøv igen."
+            : "Dine svar kunne ikke gemmes i dagbogen.";
+        focusRetry = true;
+    }
+
+    private Task FinishAsync() => saving ? Task.CompletedTask : OnFinished.InvokeAsync();
+}

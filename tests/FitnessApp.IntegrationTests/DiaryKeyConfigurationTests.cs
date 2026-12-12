@@ -123,6 +123,37 @@ public sealed class DiaryKeyConfigurationTests
     }
 
     [Fact]
+    public async Task StartupRejectsMissingKeysForAReflectionOnlyDiary()
+    {
+        using var storage = new TestAppStorage();
+        using (var first = new AuthWebApplicationFactory(storage: storage))
+        {
+            await first.InitializeDatabaseAsync();
+            var user = await first.CreateUserAsync(AccountApprovalStatus.Approved);
+            await using var scope = first.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+            var cipher = scope.ServiceProvider.GetRequiredService<DiaryCipher>();
+            var activityId = Guid.NewGuid();
+            var date = DateOnly.FromDateTime(DateTime.UtcNow);
+            var ciphertext = cipher.EncryptReflection(user.Id, date, DiaryTrainingActivity.Running, activityId, "Synthetic reflection");
+            Assert.Throws<CryptographicException>(() =>
+                cipher.DecryptReflection(user.Id, date, DiaryTrainingActivity.Running, Guid.NewGuid(), ciphertext));
+            db.DiaryReflectionReceipts.Add(new()
+            {
+                UserId = user.Id, Date = date, Activity = DiaryTrainingActivity.Running, ActivityId = activityId,
+                Ciphertext = ciphertext, ExpiresAtUtc = DateTime.UtcNow.AddDays(1)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        Directory.Delete(storage.KeyRingPath, recursive: true);
+        using var restarted = new AuthWebApplicationFactory(storage: storage);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(restarted.InitializeDatabaseAsync);
+        Assert.Equal(UnavailableKeysMessage, error.Message);
+        Assert.Null(error.InnerException);
+    }
+
+    [Fact]
     public async Task StartupRejectsAnUnrelatedValidNonemptyKeyRing()
     {
         using var storage = new TestAppStorage();
