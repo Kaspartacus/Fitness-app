@@ -1816,6 +1816,104 @@ test('find a catalog exercise and save a timed workout', async ({ page, evidence
   });
 });
 
+test('switch a catalog exercise during an active strength workout', async ({ page, evidence }, testInfo) => {
+  const suffix = testInfo.project.name;
+  const programName = `Program til øvelsesskift ${suffix}`;
+  const workoutName = `Pas til øvelsesskift ${suffix}`;
+  const originalNote = 'Syntetisk kommentar til squat';
+  await page.goto('/login');
+  const login = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/auth/login');
+  await submitLogin(page, adminEmail);
+  await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+  const { accessToken } = await (await login).json();
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  let program;
+  try {
+    const response = await page.request.post('/api/strength/programs', {
+      headers,
+      data: { name: programName, workouts: [{ name: workoutName, exercises: [
+        { name: 'Squat', catalogExerciseId: 'squat', weight: 40, sets: 4, repetitions: 8, note: originalNote },
+      ] }] },
+    });
+    expect(response.status()).toBe(201);
+    program = await response.json();
+  } catch {
+    throw new Error('Could not create the synthetic exercise swap program.');
+  }
+  const activeUrl = `/styrke/${program.id}/træninger/${program.workouts[0].id}/aktiv`;
+  const card = page.locator('.strength-active-card');
+  await page.goto(activeUrl);
+  const weight = card.getByLabel('Vægt (kg)', { exact: true });
+  const confirmation = page.getByRole('dialog', { name: 'Bekræft øvelsesskift' });
+
+  async function findWallSit() {
+    await card.getByRole('button', { name: 'Skift øvelse for Squat' }).click();
+    const catalog = page.getByRole('dialog', { name: 'Skift Squat' });
+    await catalog.getByLabel('Kategori').selectOption({ label: 'Ben' });
+    await catalog.getByLabel('Søg efter en øvelse').fill('vægsidning');
+    const result = catalog.getByRole('button', { name: 'Vælg Wall Sit', exact: true });
+    await expect(result).toBeVisible();
+    return result;
+  }
+
+  await evidence.step('Cancel the swap and retain the entered workout values', async () => {
+    await weight.fill('65');
+    await weight.press('Tab');
+    await card.getByRole('checkbox').check();
+    const candidate = await findWallSit();
+    await evidence.screenshot('str08-catalog-search');
+    await candidate.click();
+    await expect(confirmation).toContainText('Skift fra Squat til Wall Sit');
+    await expect(confirmation).toContainText('nulstilles ved skift');
+    await evidence.screenshot('str08-confirm-swap');
+    await confirmation.getByRole('button', { name: 'Behold øvelsen' }).click();
+    await expect(weight).toHaveValue('65');
+    await expect(card.getByRole('checkbox')).toBeChecked();
+    await expect(card.getByText(originalNote, { exact: true })).toBeVisible();
+  });
+
+  await evidence.step('Confirm the swap and save the time-based exercise', async () => {
+    await (await findWallSit()).click();
+    await confirmation.getByRole('button', { name: 'Skift øvelse', exact: true }).click();
+    await expect(card.getByText('Wall Sit', { exact: true })).toBeVisible();
+    await expect(weight).toHaveCount(0);
+    await expect(card.getByRole('spinbutton', { name: 'Sekunder' })).toHaveValue('30');
+    await expect(card.getByRole('checkbox')).not.toBeChecked();
+    await expect(card.getByText(originalNote, { exact: true })).toHaveCount(0);
+    await evidence.screenshot('str08-timed-replacement');
+    await card.getByRole('spinbutton', { name: 'Sekunder' }).fill('42');
+    await card.getByRole('checkbox').check();
+    await page.getByRole('button', { name: 'Gem og afslut træning' }).click();
+    await page.getByRole('dialog', { name: 'Afslut træning?' }).getByRole('button', { name: 'Gem træning' }).click();
+    await trainingReflection(page).getByRole('button', { name: 'Spring over' }).click();
+    await expect(page.getByRole('heading', { name: programName, exact: true })).toBeVisible();
+  });
+
+  await evidence.step('Read the replacement in history and reopen the unchanged template', async () => {
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
+    let completedId;
+    try {
+      const response = await page.request.get(`/api/calendar?from=${today}&to=${today}`, { headers });
+      expect(response.ok()).toBe(true);
+      const { activities } = await response.json();
+      completedId = activities.find(item => item.title === workoutName && item.strengthCompletionId)?.strengthCompletionId;
+      expect(completedId).toBeTruthy();
+    } catch {
+      throw new Error('Could not find the synthetic saved strength workout.');
+    }
+    await page.goto(`/styrke/resultater/${completedId}`);
+    const history = page.locator('.completed-strength-exercise');
+    await expect(history).toContainText('Wall Sit');
+    await expect(history).toContainText('3 × 0 min 42 sek');
+    await evidence.screenshot('str08-saved-replacement');
+    await page.goto(activeUrl);
+    await expect(card.getByText('Squat', { exact: true })).toBeVisible();
+    await expect(weight).toHaveValue('40');
+    await expect(card.getByText(originalNote, { exact: true })).toBeVisible();
+    await evidence.screenshot('str08-original-template');
+  });
+});
+
 test('enter a weight and reuse personal catalog history across programs', async ({ page, evidence }, testInfo) => {
   const card = page.locator('.strength-active-card').filter({ hasText: 'Squat' });
   const weight = card.getByRole('textbox', { name: 'Vægt (kg)' });

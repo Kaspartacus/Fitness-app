@@ -516,15 +516,59 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
             return ProgramStatus.Invalid;
         }
 
-        var plannedByExerciseId = planned.Exercises.ToDictionary(exercise => exercise.Id);
-        if (input.Exercises is not { Count: > 0 } || input.Exercises.Count != planned.Exercises.Count ||
-            input.Exercises.Any(exercise => exercise is null || exercise.ProgramExerciseId is null ||
-                !plannedByExerciseId.TryGetValue(exercise.ProgramExerciseId.Value, out var source) ||
-                !StrengthRules.IsValidMeasurement(source.Name, exercise.Weight, exercise.Sets, exercise.Repetitions,
-                    exercise.Note, source.DurationSeconds is not null, exercise.DurationSeconds)) ||
-            input.Exercises.Select(exercise => exercise.ProgramExerciseId!.Value).Distinct().Count() != input.Exercises.Count)
+        if (input.Exercises is not { Count: > 0 } exercises || exercises.Count != planned.Exercises.Count ||
+            exercises.Any(exercise => exercise?.ProgramExerciseId is null ||
+                exercise.ReplacementCatalogExerciseId is { Length: 0 or > 60 }) ||
+            exercises.Select(exercise => exercise.ProgramExerciseId!.Value).Distinct().Count() != exercises.Count)
         {
             return ProgramStatus.Invalid;
+        }
+
+        var plannedByExerciseId = planned.Exercises.ToDictionary(exercise => exercise.Id);
+        var replacementIds = exercises.Select(exercise => exercise.ReplacementCatalogExerciseId).OfType<string>()
+            .Distinct(StringComparer.Ordinal).ToArray();
+        var replacements = replacementIds.Length == 0
+            ? new Dictionary<string, CatalogExercise>(StringComparer.Ordinal)
+            : await db.StrengthCatalog.AsNoTracking().Where(exercise => replacementIds.Contains(exercise.Id))
+                .ToDictionaryAsync(exercise => exercise.Id, StringComparer.Ordinal, cancellationToken);
+        var completedExercises = new List<CompletedWorkoutExercise>(exercises.Count);
+        foreach (var exercise in exercises)
+        {
+            if (!plannedByExerciseId.TryGetValue(exercise.ProgramExerciseId!.Value, out var source))
+            {
+                return ProgramStatus.Invalid;
+            }
+
+            CatalogExercise? replacement = null;
+            if (exercise.ReplacementCatalogExerciseId is { } replacementId &&
+                (replacementId == source.CatalogExerciseId || !replacements.TryGetValue(replacementId, out replacement)))
+            {
+                return ProgramStatus.Invalid;
+            }
+
+            var name = replacement?.Name ?? source.Name;
+            var isTimed = replacement?.IsTimed ?? (source.DurationSeconds is not null);
+            if (!StrengthRules.IsValidMeasurement(name, exercise.Weight, exercise.Sets, exercise.Repetitions,
+                    exercise.Note, isTimed, exercise.DurationSeconds))
+            {
+                return ProgramStatus.Invalid;
+            }
+
+            completedExercises.Add(new CompletedWorkoutExercise
+            {
+                Id = Guid.NewGuid(),
+                ProgramExerciseId = exercise.ProgramExerciseId,
+                Name = name,
+                Weight = exercise.Weight,
+                Sets = exercise.Sets,
+                Repetitions = exercise.Repetitions,
+                CatalogExerciseId = replacement?.Id ?? source.CatalogExerciseId,
+                WasSubstituted = replacement is not null,
+                DurationSeconds = exercise.DurationSeconds,
+                IsCompleted = exercise.IsCompleted,
+                Note = NormalizeNote(exercise.Note),
+                Position = completedExercises.Count
+            });
         }
 
         var completed = new CompletedWorkout
@@ -537,20 +581,7 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
             ScheduledOccurrenceDate = input.ScheduledOccurrenceDate,
             WorkoutName = planned.WorkoutName,
             CompletedAt = UtcNow(),
-            Exercises = input.Exercises.Select((exercise, position) => new CompletedWorkoutExercise
-            {
-                Id = Guid.NewGuid(),
-                ProgramExerciseId = exercise.ProgramExerciseId,
-                Name = plannedByExerciseId[exercise.ProgramExerciseId!.Value].Name,
-                Weight = exercise.Weight,
-                Sets = exercise.Sets,
-                Repetitions = exercise.Repetitions,
-                CatalogExerciseId = plannedByExerciseId[exercise.ProgramExerciseId!.Value].CatalogExerciseId,
-                DurationSeconds = exercise.DurationSeconds,
-                IsCompleted = exercise.IsCompleted,
-                Note = NormalizeNote(exercise.Note),
-                Position = position
-            }).ToList()
+            Exercises = completedExercises
         };
         db.CompletedWorkouts.Add(completed);
         try
@@ -747,6 +778,7 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
         completed.ScheduledOccurrenceDate == input.ScheduledOccurrenceDate && input.Exercises is { } exercises &&
         completed.Exercises.OrderBy(exercise => exercise.Position).Zip(exercises).All(pair =>
             pair.Second is not null && pair.First.ProgramExerciseId == pair.Second.ProgramExerciseId &&
+            (pair.First.WasSubstituted ? pair.First.CatalogExerciseId : null) == pair.Second.ReplacementCatalogExerciseId &&
             pair.First.Weight == pair.Second.Weight &&
             pair.First.Sets == pair.Second.Sets &&
             pair.First.Repetitions == pair.Second.Repetitions &&

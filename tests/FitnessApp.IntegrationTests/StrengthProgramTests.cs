@@ -410,6 +410,66 @@ public sealed class StrengthProgramTests
     }
 
     [Fact]
+    public async Task ActiveSubstitutionPersistsTheCatalogExerciseAndKeepsTheTemplateAndHistory()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        using var owner = await Login(factory);
+        using var other = await Login(factory);
+        var program = await Create(owner);
+        var workout = program.Workouts[0];
+        var original = workout.Exercises[0];
+        var path = $"{Programs}/{program.Id}/workouts/{workout.Id}/complete";
+        var previous = Completion(workout);
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsJsonAsync(path, previous)).StatusCode);
+
+        var changed = Completion(workout);
+        var selected = changed.Exercises![0];
+        selected.ReplacementCatalogExerciseId = "unknown-exercise";
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PostAsJsonAsync(path, changed)).StatusCode);
+        selected.ReplacementCatalogExerciseId = "plank";
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PostAsJsonAsync(path, changed)).StatusCode);
+        selected.Name = "Client-provided name is ignored";
+        selected.Weight = 0;
+        selected.Sets = 3;
+        selected.Repetitions = 1;
+        selected.DurationSeconds = 42;
+        selected.Note = "Ny kommentar";
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PostAsJsonAsync(path, changed)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsJsonAsync(path, changed)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsJsonAsync(path, changed)).StatusCode);
+        selected.ReplacementCatalogExerciseId = null;
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync(path, changed)).StatusCode);
+        selected.ReplacementCatalogExerciseId = "side-plank";
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync(path, changed)).StatusCode);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+        var rows = await db.CompletedWorkouts.AsNoTracking().Include(item => item.Exercises).ToArrayAsync();
+        Assert.Equal(2, rows.Length);
+        var prior = rows.Single(item => item.CompletionId == previous.CompletionId).Exercises.Single(item => item.Position == 0);
+        Assert.Equal(original.Name, prior.Name);
+        Assert.False(prior.WasSubstituted);
+        var completion = rows.Single(item => item.CompletionId == changed.CompletionId);
+        var replacement = completion.Exercises.Single(item => item.Position == 0);
+        Assert.Equal(original.Id, replacement.ProgramExerciseId);
+        Assert.True(replacement.WasSubstituted);
+        Assert.Equal("plank", replacement.CatalogExerciseId);
+        Assert.Equal("Plank", replacement.Name);
+        Assert.Equal(42, replacement.DurationSeconds);
+        Assert.Equal("Ny kommentar", replacement.Note);
+        var history = await owner.GetFromJsonAsync<CompletedWorkoutResponse>($"/api/strength/completions/{completion.Id}");
+        Assert.Equal("Plank", history!.Exercises[0].Name);
+        var planned = await owner.GetFromJsonAsync<PlannedWorkoutResponse>($"{Programs}/{program.Id}/workouts/{workout.Id}");
+        Assert.Equal(original.Name, planned!.Exercises[0].Name);
+        Assert.Equal(original.Weight, planned.Exercises[0].PreviousWeight);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.DeleteAsync($"{Programs}/{program.Id}?version={program.Version}")).StatusCode);
+        selected.ReplacementCatalogExerciseId = "plank";
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsJsonAsync(path, changed)).StatusCode);
+    }
+
+    [Fact]
     public async Task CatalogHistoryUsesOnlyTheOwnersLatestCompletedMeasurementAcrossPrograms()
     {
         using var factory = new AuthWebApplicationFactory();

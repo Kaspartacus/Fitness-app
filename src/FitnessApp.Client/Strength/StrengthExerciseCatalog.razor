@@ -78,6 +78,7 @@
 @code {
     [Parameter, EditorRequired] public EventCallback<CatalogExerciseResponse> Selected { get; set; }
     [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public string? ExcludedExerciseId { get; set; }
 
     private const int PageSize = 24;
     private IReadOnlyList<CatalogExerciseResponse> exercises = [];
@@ -118,7 +119,8 @@
     private CatalogExerciseResponse[] MatchingExercises()
     {
         var query = StrengthCatalogSearch.Normalize(search);
-        return exercises.Where(exercise => (category.Length == 0 || category == exercise.Category) &&
+        return exercises.Where(exercise => exercise.Id != ExcludedExerciseId &&
+            (category.Length == 0 || category == exercise.Category) &&
             StrengthCatalogSearch.Matches(exercise.Name, exercise.SearchAliases, query))
             .OrderByDescending(exercise => query.Length > 0 && StrengthCatalogSearch.Normalize(exercise.Name) == query)
             .ToArray();

@@ -681,6 +681,9 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                     b.Property<int>("Sets")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("WasSubstituted")
+                        .HasColumnType("INTEGER");
+
                     b.Property<decimal>("Weight")
                         .HasPrecision(7, 2)
                         .HasColumnType("TEXT");

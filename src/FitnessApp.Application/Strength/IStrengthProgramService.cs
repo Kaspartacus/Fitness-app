@@ -36,6 +36,7 @@ public sealed record CompletedExerciseInput(Guid? ProgramExerciseId, string? Nam
 {
     public int? DurationSeconds { get; init; }
     public string? Note { get; init; }
+    public string? ReplacementCatalogExerciseId { get; init; }
 }
 public sealed record CompletionInput(Guid CompletionId, IReadOnlyList<CompletedExerciseInput>? Exercises,
     DateOnly? ScheduledOccurrenceDate = null);
