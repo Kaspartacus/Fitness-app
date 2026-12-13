@@ -2,6 +2,7 @@ window.fitnessDiary = (() => {
     const instances = new Map();
     const inactivityLimit = 15 * 60 * 1000;
     function stop(key) {
+        window.fitnessDiaryDictation?.cancel(key);
         const old = instances.get(key);
         if (!old) return;
         old.stopped = true;
@@ -21,6 +22,7 @@ window.fitnessDiary = (() => {
             if (state.locked || state.stopped) return;
             state.locked = true;
             clearTimeout(state.timer);
+            window.fitnessDiaryDictation?.cancel(key);
             // Hide content synchronously, including when the runtime or network is unavailable.
             root.hidden = true;
             for (const field of root.querySelectorAll('textarea, input')) field.value = '';

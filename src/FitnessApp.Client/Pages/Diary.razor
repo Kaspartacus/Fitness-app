@@ -64,10 +64,30 @@
                 <section class="diary-card" aria-labelledby="diary-editor-title">
                     <h2 id="diary-editor-title">@Format(selected)</h2>
                     <label for="diary-text">Hvordan har din dag været?</label>
+                    @if (opened.DictationAvailable)
+                    {
+                        var recording = dictationPhase == DictationPhase.Recording;
+                        var microphoneLabel = recording ? "Stop og indsæt tekst" : "Diktér på dansk";
+                        <div class="diary-dictation-controls">
+                            <div class="diary-dictation-feedback" hidden="@(DictationStatus is null)">
+                                <p class="diary-dictation-status" role="status">@DictationStatus</p>
+                                @if (dictation is not null)
+                                {
+                                    <button class="strength-text-action" type="button" @onclick="CancelDictationAsync">Annuller optagelse</button>
+                                }
+                            </div>
+                            <button class="strength-primary-button diary-dictation-button" type="button"
+                                    aria-label="@microphoneLabel" title="@microphoneLabel"
+                                    disabled="@(busy || dictationPhase is DictationPhase.Starting or DictationPhase.Transcribing)"
+                                    @onclick="ToggleDictationAsync">
+                                <span class="@(recording ? "diary-dictation-stop" : "diary-microphone")" aria-hidden="true"></span>
+                            </button>
+                        </div>
+                    }
                     <textarea id="diary-text" rows="13" maxlength="12000" spellcheck="false" autocomplete="off" @bind="text" @bind:event="oninput" disabled="@busy" placeholder="Du behøver ikke skrive noget særligt. Begynd, hvor du er."></textarea>
                     <div class="diary-editor-meta"><span role="status">@(Dirty ? "Ikke gemt · kladden er kun i denne fane" : saved ? "Gemt" : "Ingen gemt side endnu")</span><span>@text.Length.ToString("N0", Danish) / 12.000</span></div>
                     <div class="diary-actions">
-                        <button class="strength-primary-button" @onclick="RequestSave" disabled="@(busy || !Dirty || text.Length > 12000)">@(busy ? "Arbejder…" : "Gem")</button>
+                        <button class="strength-primary-button" @onclick="RequestSave" disabled="@(busy || dictation is not null || !Dirty || text.Length > 12000)">@(busy ? "Arbejder…" : "Gem")</button>
                         @if (deletionVersion is not null)
                         {
                             <button class="strength-secondary-button" @onclick="RequestDelete" disabled="@busy">Slet side</button>
@@ -156,7 +176,18 @@
     private ElementReference privacyRoot;
     private DotNetObjectReference<Diary>? reference;
     private Func<Task>? pending;
+    private CancellationTokenSource? dictation;
+    private DictationPhase dictationPhase;
+    private string? dictationMessage;
+    private enum DictationPhase { Ready, Starting, Recording, Transcribing }
     private bool Dirty => text != baseline;
+    private string? DictationStatus => dictationPhase switch
+    {
+        DictationPhase.Starting => "Åbner mikrofonen…",
+        DictationPhase.Recording => "Optager…",
+        DictationPhase.Transcribing => "Omsætter tale til tekst…",
+        _ => dictationMessage
+    };
     private static string Format(DateOnly date) => date.ToString("dddd 'den' d. MMMM yyyy", Danish);
     protected override async Task OnInitializedAsync() { DiaryApi.Locked += HandleLocked; await LoadStateAsync(); }
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -273,6 +304,7 @@
     }
     private async Task LoadEntryAsync(DateOnly date, bool manageBusy = true)
     {
+        await CancelDictationAsync();
         var sequence = ++contentGeneration;
         if (manageBusy) busy = true;
         error = null;
@@ -297,6 +329,120 @@
         else error = result.Error;
     }
     private Task ReloadEntry() => Guard(() => LoadEntryAsync(selected));
+    private Task ToggleDictationAsync() => dictationPhase == DictationPhase.Recording
+        ? FinishDiaryDictation()
+        : StartDictationAsync();
+
+    private async Task StartDictationAsync()
+    {
+        if (busy || dictation is not null || reference is null || state is not { Unlocked: true, DictationAvailable: true }) return;
+        var current = new CancellationTokenSource();
+        dictation = current;
+        dictationPhase = DictationPhase.Starting;
+        dictationMessage = null;
+        try
+        {
+            var status = await JS.InvokeAsync<string>("fitnessDiaryDictation.start", current.Token, observerKey, privacyRoot, reference);
+            if (dictation != current) return;
+            if (status == "recording")
+            {
+                dictationPhase = DictationPhase.Recording;
+                return;
+            }
+            await CancelDictationAsync();
+            dictationMessage = status switch
+            {
+                "denied" => "Giv adgang til mikrofonen i browseren, og prøv igen.",
+                "unsupported" => "Diktering virker ikke i denne browser. Du kan skrive videre.",
+                _ => "Mikrofonen kunne ikke startes. Prøv igen eller skriv videre."
+            };
+        }
+        catch (JSException)
+        {
+            if (dictation != current) return;
+            await CancelDictationAsync();
+            dictationMessage = "Mikrofonen kunne ikke startes. Prøv igen eller skriv videre.";
+        }
+        catch (OperationCanceledException) when (dictation != current) { }
+    }
+
+    [JSInvokable]
+    public async Task FinishDiaryDictation()
+    {
+        if (dictation is not { } current || dictationPhase != DictationPhase.Recording) return;
+        dictationPhase = DictationPhase.Transcribing;
+        await InvokeAsync(StateHasChanged);
+        byte[]? samples = null;
+        string? message = null;
+        try
+        {
+            samples = await JS.InvokeAsync<byte[]?>("fitnessDiaryDictation.finish", current.Token, observerKey);
+            if (dictation != current) return;
+            if (samples is not { Length: > 0 })
+            {
+                message = "Der kom ingen lyd med. Prøv at optage igen.";
+                return;
+            }
+
+            var result = await DiaryApi.TranscribeAsync(samples, current.Token);
+            if (dictation != current) return;
+            if (!result.Succeeded)
+            {
+                message = result.Status == 429
+                    ? "Diktering er optaget lige nu. Prøv igen om lidt."
+                    : "Teksten kunne ikke hentes. Prøv at optage igen eller skriv videre.";
+                return;
+            }
+            message = AppendTranscript(result.Value?.Text);
+        }
+        catch (JSException)
+        {
+            message = "Optagelsen kunne ikke læses. Prøv igen eller skriv videre.";
+        }
+        catch (OperationCanceledException) when (dictation != current) { }
+        finally
+        {
+            if (samples is not null) Array.Clear(samples);
+            if (dictation == current)
+            {
+                await CancelDictationAsync();
+                dictationMessage = message;
+                if (!disposed) await InvokeAsync(StateHasChanged);
+            }
+        }
+    }
+
+    private string AppendTranscript(string? transcript)
+    {
+        if (string.IsNullOrWhiteSpace(transcript)) return "Der blev ikke genkendt tale. Prøv igen eller skriv videre.";
+        var separator = text.Length == 0 || text.EndsWith("\n\n", StringComparison.Ordinal) ? "" : text.EndsWith('\n') ? "\n" : "\n\n";
+        if (text.Length + separator.Length + transcript.Length > 12000)
+            return "Teksten kan ikke være i kladden. Skriv eller diktér en kortere tekst.";
+        text += separator + transcript;
+        return "Teksten er tilføjet til kladden.";
+    }
+
+    private async Task CancelDictationAsync()
+    {
+        dictationMessage = null;
+        if (dictation is not { } current) return;
+        dictation = null;
+        dictationPhase = DictationPhase.Ready;
+        current.Cancel();
+        current.Dispose();
+        try { await JS.InvokeVoidAsync("fitnessDiaryDictation.cancel", observerKey); }
+        catch (JSException) { }
+    }
+
+    [JSInvokable]
+    public async Task DiaryDictationInterrupted()
+    {
+        if (dictation is null) return;
+        await CancelDictationAsync();
+        dictationMessage = "Optagelsen blev afbrudt. Prøv igen eller skriv videre.";
+        if (!disposed) await InvokeAsync(StateHasChanged);
+    }
+
     private void ShowEntry(DiaryEntryResponse entry)
     {
         text = baseline = entry.Text;
@@ -316,6 +462,7 @@
 
     private Task RequestSave()
     {
+        if (dictation is not null) return Task.CompletedTask;
         if (version is null || version == Guid.Empty) return SaveAsync();
         dialog = "save";
         return Task.CompletedTask;
@@ -335,6 +482,7 @@
     private async Task DeleteAsync()
     {
         if (busy || deletionVersion is not { } existing) return;
+        await CancelDictationAsync();
         busy = true; error = null; var sequence = contentGeneration;
         var result = await DiaryApi.DeleteAsync(selected, existing);
         if (sequence != contentGeneration || disposed) return;
@@ -357,6 +505,7 @@
     private async Task BeforeNavigation(LocationChangingContext context)
     {
         if (disposed) return;
+        await CancelDictationAsync();
         if (skipNavigation || !Dirty) { skipNavigation = false; return; }
         context.PreventNavigation(); var destination = context.TargetLocation;
         pending = () => { skipNavigation = true; Navigation.NavigateTo(destination); return Task.CompletedTask; }; dialog = "discard";
@@ -365,6 +514,7 @@
     private Task RequestLock() => Guard(() => DiaryApi.LockAsync());
     private void HandleLocked()
     {
+        _ = CancelDictationAsync();
         contentGeneration++; ClearEntry(); dates = []; busy = false;
         dialog = null; pending = null; ClearSecrets();
         if (state is { } s) state = s with { Unlocked = false };
@@ -388,6 +538,7 @@
     public async ValueTask DisposeAsync()
     {
         disposed = true; DiaryApi.Locked -= HandleLocked; contentGeneration++;
+        await CancelDictationAsync();
         ClearEntry(); dates = []; ClearSecrets();
         _ = ObserveCloseLockAsync(DiaryApi.LockAsync());
         try { await JS.InvokeVoidAsync("fitnessDiary.stop", observerKey); }

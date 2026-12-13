@@ -62,6 +62,7 @@ public static class DependencyInjection
         services.AddSingleton<FitnessApp.Infrastructure.Diary.DiaryOperationLocks>();
         services.AddSingleton<FitnessApp.Infrastructure.Diary.DiaryCipher>();
         services.AddScoped<FitnessApp.Application.Diary.IDiaryService, FitnessApp.Infrastructure.Diary.DiaryService>();
+        services.AddSingleton<FitnessApp.Application.Diary.IDiaryDictation, FitnessApp.Infrastructure.Diary.WhisperDiaryDictation>();
         services.AddScoped<FitnessApp.Infrastructure.Diary.DiaryCleanup>();
         services.AddScoped<FitnessApp.Application.Notifications.INotificationService, FitnessApp.Infrastructure.Notifications.NotificationService>();
         services.AddScoped<FitnessApp.Infrastructure.Notifications.NotificationScheduler>();
