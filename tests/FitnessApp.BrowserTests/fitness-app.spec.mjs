@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { expect, test as base } from '@playwright/test';
 import { fillTestPassword } from './test-password.mjs';
 
@@ -1368,6 +1368,197 @@ test('save a protected post-workout reflection after a new run', async ({ page, 
   } finally {
     await updateDiaryProtection(diaryCode, null);
   }
+});
+
+async function useSyntheticDiaryMicrophone(page, { denyFirst = false, wav } = {}) {
+  await page.addInitScript(({ denyFirst, wav }) => {
+    let attempts = 0;
+    window.diaryTestMicrophone = { stopped: 0, played: false };
+    navigator.mediaDevices.getUserMedia = async () => {
+      if (denyFirst && attempts++ === 0) throw new DOMException('Denied by test', 'NotAllowedError');
+      const context = new AudioContext();
+      const destination = context.createMediaStreamDestination();
+      window.diaryTestMicrophone.played = false;
+      let source;
+      if (wav) {
+        const bytes = Uint8Array.from(atob(wav), value => value.charCodeAt(0));
+        source = context.createBufferSource();
+        source.buffer = await context.decodeAudioData(bytes.buffer);
+      } else {
+        source = context.createOscillator();
+        source.frequency.value = 440;
+      }
+      source.connect(destination);
+      await context.resume();
+      source.start(context.currentTime + 0.15);
+      if (!wav) source.stop(context.currentTime + 0.7);
+      source.onended = () => { window.diaryTestMicrophone.played = true; };
+      const [track] = destination.stream.getAudioTracks();
+      const stop = track.stop.bind(track);
+      track.stop = () => {
+        if (track.readyState === 'ended') return;
+        stop();
+        window.diaryTestMicrophone.stopped++;
+        context.close().catch(() => {});
+      };
+      return destination.stream;
+    };
+  }, { denyFirst, wav });
+}
+
+test('dictate, edit and save a Danish diary draft', async ({ page, evidence }, testInfo) => {
+  const transcript = 'I dag gik jeg en tur i skoven. Bagefter læste jeg en bog.';
+  const initialDraft = 'Første sætning var der allerede.';
+  const editedDraft = `${initialDraft}\n\n${transcript}\n\nTilføjet med tastaturet (${testInfo.project.name}).`;
+  const start = () => page.getByRole('button', { name: 'Diktér på dansk', exact: true });
+  const stop = () => page.getByRole('button', { name: 'Stop og indsæt tekst', exact: true });
+  let submissions = 0;
+  await useSyntheticDiaryMicrophone(page, { denyFirst: true });
+  await page.route('**/api/diary/state', async route => {
+    const response = await route.fetch();
+    const state = await response.json();
+    await route.fulfill({ response, json: { ...state, dictationAvailable: true } });
+  });
+  await page.route('**/api/diary/dictation', async route => {
+    submissions++;
+    const request = route.request();
+    expect(request.method()).toBe('POST');
+    expect(request.headers()['content-type']).toBe('application/octet-stream');
+    expect(request.postDataBuffer()?.length).toBeGreaterThan(0);
+    if (submissions === 1) {
+      await route.fulfill({ status: 503 });
+      return;
+    }
+    await route.fulfill({ json: { text: transcript } });
+  });
+  await page.goto('/login');
+  await submitLogin(page, adminEmail);
+  await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+  const editor = await openDiaryEditor(page);
+
+  async function expectMicrophoneInCorner(button) {
+    await expect(button).toBeVisible();
+    const position = await button.boundingBox();
+    const viewport = page.viewportSize();
+    expect(position.width).toBeGreaterThanOrEqual(44);
+    expect(position.height).toBeGreaterThanOrEqual(44);
+    expect(viewport.width - position.x - position.width).toBeGreaterThanOrEqual(8);
+    expect(viewport.width - position.x - position.width).toBeLessThanOrEqual(32);
+    const navigation = page.locator('.strength-bottom-nav');
+    const lowerEdge = await navigation.isVisible() ? (await navigation.boundingBox()).y : viewport.height;
+    expect(lowerEdge - position.y - position.height).toBeGreaterThanOrEqual(8);
+    expect(lowerEdge - position.y - position.height).toBeLessThanOrEqual(32);
+    expect(await button.evaluate(element => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    })).toBe(true);
+    return position;
+  }
+
+  await evidence.step('Keep the microphone in the lower right while scrolling', async () => {
+    const position = await expectMicrophoneInCorner(start());
+    await expect(start().locator('.diary-microphone')).toBeVisible();
+    await evidence.screenshot('voice01-floating-microphone');
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    expect(await expectMicrophoneInCorner(start())).toEqual(position);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    if (testInfo.project.name === 'mobile') {
+      const originalViewport = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: originalViewport.height });
+      await expectMicrophoneInCorner(start());
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+      await page.setViewportSize(originalViewport);
+    }
+  });
+
+  await editor.fill(initialDraft);
+
+  await evidence.step('Denied permission keeps the draft intact and can be retried', async () => {
+    await start().click();
+    await expect(page.getByText(/adgang til mikrofonen|mikrofontilladelse/i)).toBeVisible();
+    await expect(editor).toHaveValue(initialDraft);
+    await expect(start()).toBeEnabled();
+    await evidence.screenshot('voice01-permission-denied');
+  });
+
+  await evidence.step('Cancel turns off the microphone without submitting audio', async () => {
+    await start().click();
+    await expect(page.getByText('Optager…', { exact: true })).toBeVisible();
+    await expectMicrophoneInCorner(stop());
+    await evidence.screenshot('voice01-recording');
+    await page.getByRole('button', { name: 'Annuller optagelse', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.diaryTestMicrophone.stopped)).toBe(1);
+    await expect(editor).toHaveValue(initialDraft);
+    expect(submissions).toBe(0);
+  });
+
+  await evidence.step('A server failure preserves the draft and a retry inserts the transcript', async () => {
+    for (const status of [503, 200]) {
+      await start().click();
+      await expect(stop()).toBeVisible();
+      await expect.poll(() => page.evaluate(() => window.diaryTestMicrophone.played)).toBe(true);
+      const response = page.waitForResponse(item =>
+        new URL(item.url()).pathname === '/api/diary/dictation' && item.status() === status);
+      await stop().click();
+      await response;
+      if (status === 503) {
+        await expect(editor).toHaveValue(initialDraft);
+        await expect(start()).toBeEnabled();
+      }
+    }
+    await expect(editor).toHaveValue(`${initialDraft}\n\n${transcript}`);
+    await expect.poll(() => page.evaluate(() => window.diaryTestMicrophone.stopped)).toBe(3);
+    await evidence.screenshot('voice01-editable-transcript');
+  });
+
+  await evidence.step('Save the edited text through the ordinary diary flow and reopen it', async () => {
+    await editor.fill(editedDraft);
+    await page.getByRole('button', { name: 'Gem', exact: true }).click();
+    const confirm = page.getByRole('button', { name: 'Gem ændringer', exact: true });
+    const saved = page.getByText('Gemt', { exact: true });
+    await expect(confirm.or(saved).first()).toBeVisible();
+    if (await confirm.isVisible()) await confirm.click();
+    await expect(saved).toBeVisible();
+  });
+
+  await evidence.step('Closing the diary stops an active microphone without sending audio', async () => {
+    await start().click();
+    await expect(stop()).toBeVisible();
+    const uploadsBeforeClose = submissions;
+    await page.getByRole('button', { name: 'Luk dagbogen', exact: true }).click();
+    await expect(editor).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.diaryTestMicrophone.stopped)).toBe(4);
+    expect(submissions).toBe(uploadsBeforeClose);
+    await page.reload();
+    await expect(editor).toHaveValue(editedDraft);
+    await evidence.screenshot('voice01-saved-diary');
+  });
+});
+
+test('transcribe synthetic Danish speech with the local diary model', async ({ page, evidence }) => {
+  const wavPath = process.env.FITNESS_DIARY_DICTATION_TEST_WAV;
+  test.skip(!wavPath || !process.env.FITNESS_DIARY_DICTATION_TEST_MODEL, 'Requires the pinned model and a synthetic Danish WAV.');
+  const wav = (await readFile(wavPath)).toString('base64');
+  await useSyntheticDiaryMicrophone(page, { wav });
+  await page.goto('/login');
+  await submitLogin(page, adminEmail);
+  await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+  const editor = await openDiaryEditor(page);
+  await editor.fill('En eksisterende sætning.');
+
+  await evidence.step('Capture Danish speech and receive punctuation from the real server model', async () => {
+    await page.getByRole('button', { name: 'Diktér på dansk', exact: true }).click();
+    await expect(page.getByText('Optager…', { exact: true })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.diaryTestMicrophone.played), { timeout: 12_000 }).toBe(true);
+    const transcribed = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/diary/dictation', { timeout: 45_000 });
+    await page.getByRole('button', { name: 'Stop og indsæt tekst', exact: true }).click();
+    expect((await transcribed).status()).toBe(200);
+    await expect(editor).toHaveValue(/^En eksisterende sætning\.\n\n.*regnbue.*[.!?]/is, { timeout: 15_000 });
+    await expect.poll(() => page.evaluate(() => window.diaryTestMicrophone.stopped)).toBe(1);
+    await evidence.screenshot('voice01-real-danish-transcript');
+  });
 });
 
 test('add, replace and remove a private photo for a manual strength exercise', async ({ page, evidence }, testInfo) => {

@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using FitnessApp.Application.Authentication;
 using FitnessApp.Application.Diary;
 using FitnessApp.Contracts.Diary;
 
@@ -7,15 +9,19 @@ namespace FitnessApp.Server.Diary;
 
 internal static class DiaryEndpoints
 {
+    private const int MaxDictationBytes = 16_000 * 2 * 60;
+    private static readonly SemaphoreSlim DictationSlot = new(1, 1);
+
     public static IEndpointRouteBuilder MapDiaryEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/diary").RequireAuthorization().RequireRateLimiting("notifications");
-        group.MapGet("/state", async (HttpContext context, IDiaryService service, CancellationToken ct) =>
+        group.MapGet("/state", async (HttpContext context, IDiaryService service, IDiaryDictation dictation, CancellationToken ct) =>
         {
             var r = await service.StateAsync(Owner(context), Session(context), Grant(context), ct);
             return Reply(r, x => new DiaryStatusResponse(x.Initialized, x.Protected, x.Unlocked, x.Today, x.TimeZoneId)
             {
-                MinimumNewEntryDate = x.MinimumNewEntryDate
+                MinimumNewEntryDate = x.MinimumNewEntryDate,
+                DictationAvailable = dictation.IsAvailable
             });
         });
         group.MapPost("/unlock", async (DiaryCodeRequest request, HttpContext context, IDiaryService service, CancellationToken ct) =>
@@ -41,7 +47,68 @@ internal static class DiaryEndpoints
         group.MapDelete("/entries/{date}/{version:guid}", async (DateOnly date, Guid version, HttpContext context, IDiaryService service, CancellationToken ct) =>
             Reply(await service.DeleteAsync(Owner(context), Session(context), Grant(context), date, version, ct), x => x));
         group.MapPost("/training-reflections", SaveTrainingReflectionAsync);
+        group.MapPost("/dictation", TranscribeAsync);
         return endpoints;
+    }
+
+    private static async Task<IResult> TranscribeAsync(HttpContext context, IDiaryService service, IDiaryDictation dictation,
+        CancellationToken ct)
+    {
+        var owner = Owner(context);
+        var session = Session(context);
+        var grant = Grant(context);
+        if (string.IsNullOrEmpty(session)) return Results.Unauthorized();
+        if ((await service.StateAsync(owner, session, grant, ct)).Value?.Unlocked != true)
+            return Results.StatusCode(StatusCodes.Status423Locked);
+        if (!dictation.IsAvailable) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        var request = context.Request;
+        if (!string.Equals(request.ContentType, "application/octet-stream", StringComparison.OrdinalIgnoreCase))
+            return Results.BadRequest();
+        if (request.ContentLength > MaxDictationBytes)
+            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+
+        if (!await DictationSlot.WaitAsync(0, ct)) return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+        byte[]? buffer = null;
+        try
+        {
+            buffer = ArrayPool<byte>.Shared.Rent(MaxDictationBytes + 1);
+            using var upload = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            upload.CancelAfter(TimeSpan.FromSeconds(15));
+            int count;
+            try
+            {
+                count = await request.Body.ReadAtLeastAsync(buffer.AsMemory(0, MaxDictationBytes + 1),
+                    MaxDictationBytes + 1, false, upload.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return Results.StatusCode(StatusCodes.Status408RequestTimeout);
+            }
+            if (count > MaxDictationBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            if (count == 0 || count % 2 != 0) return Results.BadRequest();
+
+            var result = await dictation.TranscribeAsync(buffer.AsMemory(0, count), ct);
+            // Re-read with a fresh context. A code can be changed or a grant revoked while speech is processed.
+            await using var scope = context.RequestServices.CreateAsyncScope();
+            var authentication = scope.ServiceProvider.GetRequiredService<IAuthenticationService>();
+            if (await authentication.ValidateSessionAsync(owner, session, ct) is null)
+                return Results.Unauthorized();
+            var current = scope.ServiceProvider.GetRequiredService<IDiaryService>();
+            if ((await current.StateAsync(owner, session, grant, ct)).Value?.Unlocked != true)
+                return Results.StatusCode(StatusCodes.Status423Locked);
+
+            return result.Status switch
+            {
+                DiaryStatus.Success when string.IsNullOrWhiteSpace(result.Value) => Results.NoContent(),
+                DiaryStatus.Success => Results.Ok(new DiaryDictationResponse(result.Value!)),
+                _ => Results.StatusCode(StatusCodes.Status503ServiceUnavailable)
+            };
+        }
+        finally
+        {
+            if (buffer is not null) ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+            DictationSlot.Release();
+        }
     }
 
     private static async Task<IResult> SaveTrainingReflectionAsync(SaveTrainingReflectionRequest request,

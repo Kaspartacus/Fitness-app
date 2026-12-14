@@ -124,6 +124,13 @@ try {
     },
   };
 
+  const dictationModel = process.env.FITNESS_DIARY_DICTATION_TEST_MODEL;
+  if (dictationModel) {
+    runtime.env.DiaryDictation__ModelPath = dictationModel;
+    const nativeLibraries = process.env.FITNESS_DIARY_DICTATION_TEST_LIBS;
+    if (nativeLibraries) runtime.env.LD_LIBRARY_PATH = nativeLibraries;
+  }
+
   await run('dotnet', [server, 'bootstrap-admin'], runtime);
   seedStrengthProgression();
   seedNutritionCatalogue();

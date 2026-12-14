@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using FitnessApp.Client.Authentication;
 using FitnessApp.Contracts.Diary;
@@ -64,6 +65,13 @@ public sealed class DiaryClient : IDisposable
     public Task<DiaryReply<DiaryEntryResponse>> ReadAsync(DateOnly date) => SendAsync<DiaryEntryResponse>(HttpMethod.Get, $"entries/{date:yyyy-MM-dd}");
     public Task<DiaryReply<DiaryEntryResponse>> SaveAsync(DateOnly date, string text, Guid? version) => SendAsync<DiaryEntryResponse>(HttpMethod.Put, $"entries/{date:yyyy-MM-dd}", new SaveDiaryRequest(text, version));
     public Task<DiaryReply<bool>> DeleteAsync(DateOnly date, Guid version) => SendAsync<bool>(HttpMethod.Delete, $"entries/{date:yyyy-MM-dd}/{version}");
+    public async Task<DiaryReply<DiaryDictationResponse>> TranscribeAsync(byte[] samples, CancellationToken ct)
+    {
+        using var audio = new ByteArrayContent(samples);
+        audio.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        return await SendAsync<DiaryDictationResponse>(HttpMethod.Post, "dictation", audio, ct);
+    }
+
     public async Task<HttpStatusCode> SaveTrainingReflectionAsync(SaveTrainingReflectionRequest reflection)
     {
         var authGeneration = authentication.Generation;
@@ -80,15 +88,15 @@ public sealed class DiaryClient : IDisposable
         }
     }
 
-    private async Task<DiaryReply<T>> SendAsync<T>(HttpMethod method, string path, object? body = null)
+    private async Task<DiaryReply<T>> SendAsync<T>(HttpMethod method, string path, object? body = null, CancellationToken ct = default)
     {
         var started = epoch; var authGeneration = authentication.Generation;
         try
         {
             using var request = new HttpRequestMessage(method, "api/diary/" + path);
             if (grant is not null) request.Headers.Add("X-Diary-Grant", grant);
-            if (body is not null) request.Content = JsonContent.Create(body);
-            using var response = await clients.CreateClient(AuthenticationClient.ClientName).SendAsync(request);
+            if (body is not null) request.Content = body as HttpContent ?? JsonContent.Create(body);
+            using var response = await clients.CreateClient(AuthenticationClient.ClientName).SendAsync(request, ct);
             if (started != epoch || authGeneration != authentication.Generation) return new(default, 423, "Dagbogen er låst.");
             if ((int)response.StatusCode is 401 or 403 or 423)
             {
@@ -97,7 +105,8 @@ public sealed class DiaryClient : IDisposable
             }
             if (response.IsSuccessStatusCode)
             {
-                var value = await response.Content.ReadFromJsonAsync<T>();
+                if (response.StatusCode == HttpStatusCode.NoContent) return new(default, (int)response.StatusCode);
+                var value = await response.Content.ReadFromJsonAsync<T>(ct);
                 if (started != epoch || authGeneration != authentication.Generation) return new(default, 423, "Dagbogen er låst.");
                 return new(value, (int)response.StatusCode);
             }
