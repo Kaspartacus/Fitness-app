@@ -72,12 +72,14 @@ snapshot for recovery. Plans contain fingerprints and paths, never secret values
 Secrets are not Docker environment variables, command arguments or Git files.
 Do not print configuration, passwords, account data or reset links into chat/logs.
 
-Resource limits: 1 CPU, 768 MiB RAM, 128 PIDs, read-only root filesystem, dropped
-capabilities, no-new-privileges, 32 MiB temporary storage, and three 10 MiB Docker
-logs. SDK builds, image caches, database/mail and backups are not covered by the
-runtime memory/disk limits. Deploy preflights at least 2 GiB free under the state
-root and 512 MiB in temporary storage; separately assess actual image/backup size
-and Dev's roughly 4 GiB RAM before approval. Successful approved deployments and backups apply the retention policy below.
+Resource limits are 2 CPUs, 896 MiB RAM, 128 PIDs, a read-only root filesystem,
+dropped capabilities, no-new-privileges, 32 MiB temporary storage, and three 10 MiB
+Docker logs. Danish diary dictation can use both CPUs and has headroom for the
+model and ASP.NET Core during inference. SDK builds, image caches, database/mail
+and backups use host storage. Deploy checks for at least 2 GiB free under the
+state root and 512 MiB in temporary storage. Assess actual image/backup size and
+Dev's available RAM before approval. Successful approved deployments and backups
+apply the retention policy below.
 
 ## Commands through Codex
 
