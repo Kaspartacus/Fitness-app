@@ -9,9 +9,10 @@ namespace FitnessApp.Infrastructure.Diary;
 
 internal sealed class WhisperDiaryDictation(IConfiguration configuration) : IDiaryDictation, IDisposable
 {
-    private const string ModelHash = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb";
+    private const string DanishModelHash = "55e73c83b66e38a34484c715325f602f3f5aba6d4db1958541d7244c032546ab";
+    private const string PreviousModelHash = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb";
     private readonly string? modelPath = configuration["DiaryDictation:ModelPath"];
-    private WhisperFactory? model;
+    private (WhisperFactory Factory, bool Danish)? model;
 
     public bool IsAvailable => File.Exists(modelPath);
 
@@ -28,12 +29,28 @@ internal sealed class WhisperDiaryDictation(IConfiguration configuration) : IDia
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(55));
             model ??= await LoadModelAsync(timeout.Token);
-            if (model is null) return new(DiaryStatus.Unavailable);
+            if (model is not { } loaded) return new(DiaryStatus.Unavailable);
 
-            await using var processor = model.CreateBuilder()
+            var builder = loaded.Factory.CreateBuilder()
                 .WithLanguage("da").WithNoContext()
-                .WithThreads(Math.Min(Environment.ProcessorCount, 2))
-                .Build();
+                .WithThreads(Math.Min(Environment.ProcessorCount, 2));
+            if (loaded.Danish)
+            {
+                // Whisper processes 320 samples per audio frame at 16 kHz. Leave
+                // a little padding so short recordings do not use a 30-second window.
+                var contextFrames = Math.Max(256, (samples.Length + 319) / 320 + 128);
+                if (contextFrames < 1500)
+                {
+                    builder.WithAudioContextSize(contextFrames);
+                    builder.WithBeamSearchSamplingStrategy(search => search.WithBeamSize(5));
+                }
+                else
+                {
+                    // Repeated decoding at higher temperatures can exhaust the time limit on long clips.
+                    builder.WithTemperatureInc(0);
+                }
+            }
+            await using var processor = builder.Build();
             var text = new StringBuilder();
             await foreach (var segment in processor.ProcessAsync(samples, timeout.Token))
             {
@@ -43,6 +60,11 @@ internal sealed class WhisperDiaryDictation(IConfiguration configuration) : IDia
                 text.Append(part);
             }
             timeout.Token.ThrowIfCancellationRequested();
+            if (loaded.Danish && text.Length > 0)
+            {
+                text[0] = char.ToUpperInvariant(text[0]);
+                if (char.IsLetterOrDigit(text[^1])) text.Append('.');
+            }
             return new(DiaryStatus.Success, text.ToString());
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -60,12 +82,18 @@ internal sealed class WhisperDiaryDictation(IConfiguration configuration) : IDia
         }
     }
 
-    private async Task<WhisperFactory?> LoadModelAsync(CancellationToken ct)
+    private async Task<(WhisperFactory Factory, bool Danish)?> LoadModelAsync(CancellationToken ct)
     {
         await using var file = File.OpenRead(modelPath!);
-        var digest = await SHA256.HashDataAsync(file, ct);
-        if (!Convert.ToHexStringLower(digest).Equals(ModelHash, StringComparison.Ordinal)) return null;
-        return WhisperFactory.FromPath(modelPath!, new() { UseGpu = false });
+        var digest = Convert.ToHexStringLower(await SHA256.HashDataAsync(file, ct));
+        if (digest is not (DanishModelHash or PreviousModelHash)) return null;
+        var danish = digest == DanishModelHash;
+        var factory = WhisperFactory.FromPath(modelPath!, new()
+        {
+            UseGpu = false,
+            UseFlashAttention = danish
+        });
+        return (factory, danish);
     }
 
     private static float[] DecodePcm(ReadOnlySpan<byte> pcm)
@@ -76,5 +104,5 @@ internal sealed class WhisperDiaryDictation(IConfiguration configuration) : IDia
         return samples;
     }
 
-    public void Dispose() => model?.Dispose();
+    public void Dispose() => model?.Factory.Dispose();
 }

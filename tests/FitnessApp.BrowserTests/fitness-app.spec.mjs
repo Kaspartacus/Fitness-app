@@ -1547,7 +1547,7 @@ test('transcribe synthetic Danish speech with the local diary model', async ({ p
   const editor = await openDiaryEditor(page);
   await editor.fill('En eksisterende sætning.');
 
-  await evidence.step('Capture Danish speech and receive punctuation from the real server model', async () => {
+  await evidence.step('Recognize the spoken Danish sentence and preserve the existing draft', async () => {
     await page.getByRole('button', { name: 'Diktér på dansk', exact: true }).click();
     await expect(page.getByText('Optager…', { exact: true })).toBeVisible();
     await expect.poll(() => page.evaluate(() => window.diaryTestMicrophone.played), { timeout: 12_000 }).toBe(true);
@@ -1555,7 +1555,7 @@ test('transcribe synthetic Danish speech with the local diary model', async ({ p
       new URL(response.url()).pathname === '/api/diary/dictation', { timeout: 45_000 });
     await page.getByRole('button', { name: 'Stop og indsæt tekst', exact: true }).click();
     expect((await transcribed).status()).toBe(200);
-    await expect(editor).toHaveValue(/^En eksisterende sætning\.\n\n.*regnbue.*[.!?]/is, { timeout: 15_000 });
+    await expect(editor).toHaveValue(/^En eksisterende sætning\.\n\n.*regnbue.*himlen.*[.!?]$/is, { timeout: 15_000 });
     await expect.poll(() => page.evaluate(() => window.diaryTestMicrophone.stopped)).toBe(1);
     await evidence.screenshot('voice01-real-danish-transcript');
   });

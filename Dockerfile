@@ -16,10 +16,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /publish ./
-ADD --chmod=0444 --checksum=sha256:ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb https://huggingface.co/ggerganov/whisper.cpp/resolve/0b364b566045a405be7225ee1e415a073e04da77/ggml-small-q5_1.bin?download=true /app/models/ggml-small-q5_1.bin
+ADD --chmod=0444 --checksum=sha256:55e73c83b66e38a34484c715325f602f3f5aba6d4db1958541d7244c032546ab https://huggingface.co/AladdinChen/trans-local-speech-models/resolve/035921168a44cf4702e81eed7f3c9094c538323b/models/da/da-whisper-q8.bin?download=true /app/models/ggml-small-danish-q8_0.bin
+ADD --chmod=0444 --checksum=sha256:a578d0f0a7a1318588202341d388dc8a4ae7cc608c3f90cb7e9106044a010ddc https://huggingface.co/AladdinChen/trans-local-speech-models/resolve/035921168a44cf4702e81eed7f3c9094c538323b/provenance/da/THIRD_PARTY_NOTICES.md /app/DIARY-SPEECH-MODEL-NOTICES.md
 # The generated parent directory must be traversable by the application user.
 RUN chmod 0755 /app/models
-ENV DiaryDictation__ModelPath=/app/models/ggml-small-q5_1.bin
+ENV DiaryDictation__ModelPath=/app/models/ggml-small-danish-q8_0.bin
 USER $APP_UID
 RUN test -r "$DiaryDictation__ModelPath"
 ENTRYPOINT ["dotnet", "FitnessApp.Server.dll"]
