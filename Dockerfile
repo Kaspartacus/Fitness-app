@@ -17,6 +17,9 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=build /publish ./
 ADD --chmod=0444 --checksum=sha256:ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb https://huggingface.co/ggerganov/whisper.cpp/resolve/0b364b566045a405be7225ee1e415a073e04da77/ggml-small-q5_1.bin?download=true /app/models/ggml-small-q5_1.bin
+# The generated parent directory must be traversable by the application user.
+RUN chmod 0755 /app/models
 ENV DiaryDictation__ModelPath=/app/models/ggml-small-q5_1.bin
 USER $APP_UID
+RUN test -r "$DiaryDictation__ModelPath"
 ENTRYPOINT ["dotnet", "FitnessApp.Server.dll"]
