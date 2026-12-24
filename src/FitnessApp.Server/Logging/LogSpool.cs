@@ -6,11 +6,16 @@ namespace FitnessApp.Server.Logging;
 
 // Optional local transport buffer, not another logging framework. Network access and
 // retries belong exclusively to Alloy. TryWrite never waits for disk or a collector.
-internal sealed class LogSpool(IConfiguration configuration, IWebHostEnvironment environment, IServiceProvider services) : BackgroundService
+internal sealed class LogSpool(IConfiguration configuration, IWebHostEnvironment environment, IServiceProvider services,
+    TimeProvider timeProvider) : BackgroundService
 {
+    private const string StagingDirectory = "/var/lib/fitness-staging/logs";
     private const int FileCount = 4;
     private const int FileBytes = 5 * 1024 * 1024;
     private const int EntryBytes = 64 * 1024;
+    private static readonly TimeSpan SweepInterval = TimeSpan.FromHours(1);
+    private static readonly TimeSpan Retention = TimeSpan.FromDays(7);
+    private static readonly TimeSpan ActiveFileLimit = TimeSpan.FromHours(24);
     private readonly Channel<PendingLog> queue = Channel.CreateBounded<PendingLog>(new BoundedChannelOptions(256)
     {
         SingleReader = true,
@@ -32,32 +37,67 @@ internal sealed class LogSpool(IConfiguration configuration, IWebHostEnvironment
         PendingLog? pending = null;
         try
         {
-            var directory = PrivateDirectory.ResolveAndCreate("App_Data/logs", environment.ContentRootPath,
+            var useStagingDirectory = environment.IsStaging() &&
+                configuration.GetValue<bool>("Logging:Dashboard:UseStagingDirectory");
+            var directory = useStagingDirectory ? StagingDirectory : Path.Combine(environment.ContentRootPath, "App_Data", "logs");
+            RejectLinkedDirectory(directory);
+            if (useStagingDirectory && !Directory.Exists(directory))
+                throw new IOException("The private staging log mount is unavailable.");
+            directory = PrivateDirectory.ResolveAndCreate(directory, environment.ContentRootPath,
                 environment.WebRootPath ?? Path.Combine(environment.ContentRootPath, "wwwroot"), "Logging spool");
-            // Reuse a fixed set of names across restarts; do not accumulate date-stamped files.
-            var index = SelectFile(directory, newest: true);
-            await using var initial = Open(directory, index, append: true);
-            FileStream current = initial;
-            // Until the directory/file is open, startup events stay on the console.
+            var slots = Enumerable.Range(0, FileCount)
+                .Select(index => Path.Combine(directory, $"fitness-{index}.jsonl")).ToArray();
+            FileStream? current = null;
+            string? lastSlot = null;
+            var openedAt = DateTimeOffset.MinValue;
+            ExpireClosedSlots(directory, slots, activeSlot: null);
+            // Until the private directory is checked, startup events stay on the console.
             ready = true;
+
             try
             {
-                await foreach (var entry in queue.Reader.ReadAllAsync(stoppingToken))
+                using var timer = new PeriodicTimer(SweepInterval, timeProvider);
+                var sweep = timer.WaitForNextTickAsync(stoppingToken).AsTask();
+                var readable = queue.Reader.WaitToReadAsync(stoppingToken).AsTask();
+                while (!stoppingToken.IsCancellationRequested)
                 {
-                    pending = entry;
-                    var bytes = Encoding.UTF8.GetBytes(entry.Line + "\n");
-                    if (current.Length + bytes.Length > FileBytes)
+                    await Task.WhenAny(sweep, readable);
+                    if (sweep.IsCompleted)
                     {
-                        await current.DisposeAsync();
-                        index = SelectFile(directory, newest: false, excludedIndex: index);
-                        current = Open(directory, index, append: false);
+                        if (!await sweep) break;
+                        if (current is not null && timeProvider.GetUtcNow() - openedAt >= ActiveFileLimit)
+                        {
+                            await current.DisposeAsync();
+                            current = null;
+                        }
+                        ExpireClosedSlots(directory, slots, current is null ? null : lastSlot);
+                        sweep = timer.WaitForNextTickAsync(stoppingToken).AsTask();
                     }
-                    await current.WriteAsync(bytes, stoppingToken);
-                    await current.FlushAsync(stoppingToken);
-                    pending = null;
+
+                    if (!readable.IsCompleted) continue;
+                    if (!await readable) break;
+                    // Yield to maintenance even if a steady stream keeps the queue nonempty.
+                    while (!sweep.IsCompleted && queue.Reader.TryRead(out var entry))
+                    {
+                        pending = entry;
+                        var bytes = Encoding.UTF8.GetBytes(entry.Line + "\n");
+                        var now = timeProvider.GetUtcNow();
+                        if (current is null || now - openedAt >= ActiveFileLimit || current.Length + bytes.Length > FileBytes)
+                        {
+                            if (current is not null) await current.DisposeAsync();
+                            RejectLinkedDirectory(directory);
+                            lastSlot = SelectSlot(slots, lastSlot);
+                            current = OpenSlot(lastSlot);
+                            openedAt = now;
+                        }
+                        await current.WriteAsync(bytes, stoppingToken);
+                        await current.FlushAsync(stoppingToken);
+                        pending = null;
+                    }
+                    readable = queue.Reader.WaitToReadAsync(stoppingToken).AsTask();
                 }
             }
-            finally { await current.DisposeAsync(); }
+            finally { if (current is not null) await current.DisposeAsync(); }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         catch (Exception exception)
@@ -92,37 +132,57 @@ internal sealed class LogSpool(IConfiguration configuration, IWebHostEnvironment
         catch (ObjectDisposedException) { /* The host may be shutting down. */ }
     }
 
-    private static int SelectFile(string directory, bool newest, int? excludedIndex = null)
+    private void ExpireClosedSlots(string directory, string[] slots, string? activeSlot)
     {
-        // Resume the last active file after restart. On rotation, reuse a missing
-        // slot first, then the oldest retained file; never truncate the active one.
-        var files = Enumerable.Range(0, FileCount)
-            .Where(index => index != excludedIndex)
-            .Select(index => new
-            {
-                Index = index,
-                Modified = File.Exists(Path.Combine(directory, $"fitness-{index}.jsonl"))
-                    ? File.GetLastWriteTimeUtc(Path.Combine(directory, $"fitness-{index}.jsonl"))
-                    : DateTime.MinValue
-            });
-        var ordered = newest
-            ? files.OrderByDescending(file => file.Modified)
-            : files.OrderBy(file => file.Modified);
-        return ordered.ThenBy(file => file.Index).First().Index;
+        RejectLinkedDirectory(directory);
+        var cutoff = timeProvider.GetUtcNow().UtcDateTime - Retention;
+        var expired = slots.Where(slot => slot != activeSlot)
+            .Where(slot => ReadSlotWriteTime(slot) is { } modified && modified <= cutoff)
+            .ToArray();
+        foreach (var slot in expired) File.Delete(slot);
     }
 
-    private static FileStream Open(string directory, int index, bool append)
+    private static string SelectSlot(string[] slots, string? lastSlot) =>
+        slots.Where(slot => slot != lastSlot)
+            .OrderBy(slot => ReadSlotWriteTime(slot) ?? DateTime.MinValue).First();
+
+    private static DateTime? ReadSlotWriteTime(string path)
     {
+        var slot = new FileInfo(path);
+        if (slot.LinkTarget is not null)
+            throw new IOException("The log spool contains a linked file.");
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (FileNotFoundException) { return null; }
+        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new IOException("The log spool contains an unsupported file.");
+        return slot.LastWriteTimeUtc;
+    }
+
+    private static void RejectLinkedDirectory(string directory)
+    {
+        var spool = new DirectoryInfo(directory);
+        foreach (var component in new[] { spool.Parent!, spool })
+        {
+            if (component.LinkTarget is not null ||
+                (component.Exists && (component.Attributes & FileAttributes.ReparsePoint) != 0))
+                throw new IOException("The log spool directory is linked.");
+        }
+    }
+
+    private static FileStream OpenSlot(string path)
+    {
+        // Recreate the same slot instead of following or truncating an existing entry.
+        // CreateNew also fails closed if a file appears between removal and open.
+        if (ReadSlotWriteTime(path) is not null) File.Delete(path);
         var options = new FileStreamOptions
         {
-            Mode = append ? FileMode.OpenOrCreate : FileMode.Create,
+            Mode = FileMode.CreateNew,
             Access = FileAccess.Write,
             Share = FileShare.Read | FileShare.Delete,
             Options = FileOptions.Asynchronous
         };
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        var stream = new FileStream(Path.Combine(directory, $"fitness-{index}.jsonl"), options);
-        if (append) stream.Seek(0, SeekOrigin.End);
-        return stream;
+        return new FileStream(path, options);
     }
 }

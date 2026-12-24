@@ -17,6 +17,8 @@ services:
       ASPNETCORE_ENVIRONMENT: Staging
       ASPNETCORE_URLS: "https://+:8443;http://127.0.0.1:8080"
       Kestrel__Certificates__Default__Path: /run/fitness-staging/server.pfx
+      Logging__Dashboard__Enabled: "true"
+      Logging__Dashboard__UseStagingDirectory: "true"
     ports:
       - "192.168.1.193:8443:8443"
     volumes:
@@ -27,6 +29,10 @@ services:
       - type: bind
         source: /home/codex/.local/share/fitness-app-staging/keys
         target: /var/lib/fitness-staging/keys
+        bind: { create_host_path: false }
+      - type: bind
+        source: /home/codex/.local/share/fitness-app-staging/logs
+        target: /var/lib/fitness-staging/logs
         bind: { create_host_path: false }
       - type: bind
         source: ${STAGING_CONFIG_DIR:?Use the staging operation interface}/settings.json

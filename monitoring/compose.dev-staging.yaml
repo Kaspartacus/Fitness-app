@@ -1,0 +1,41 @@
+name: fitnessapp-staging-monitoring
+
+services:
+  alloy:
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    volumes: !override
+      - ./config.alloy:/etc/alloy/config.alloy:ro
+      - type: bind
+        source: /home/codex/.local/share/fitness-app-staging/logs
+        target: /var/log/fitnessapp
+        read_only: true
+        bind:
+          create_host_path: false
+      - alloy-data:/var/lib/alloy/data
+
+  grafana:
+    ports: !override
+      - "192.168.1.193:9443:3000"
+    environment:
+      GF_SERVER_PROTOCOL: https
+      GF_SERVER_DOMAIN: fitness-logs.home.arpa
+      GF_SERVER_ROOT_URL: https://fitness-logs.home.arpa:9443/
+      GF_SERVER_ENFORCE_DOMAIN: "true"
+      GF_SERVER_CERT_FILE: /run/secrets/grafana_tls_certificate
+      GF_SERVER_CERT_KEY: /run/secrets/grafana_tls_key
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_SNAPSHOTS_ENABLED: "false"
+      GF_METRICS_ENABLED: "false"
+    secrets:
+      - grafana_tls_certificate
+      - grafana_tls_key
+
+secrets:
+  grafana_admin_password:
+    file: /home/codex/.local/share/fitness-app-staging/monitoring/grafana-admin-password
+  grafana_tls_certificate:
+    file: /home/codex/.local/share/fitness-app-staging/monitoring/grafana.crt
+  grafana_tls_key:
+    file: /home/codex/.local/share/fitness-app-staging/monitoring/grafana.key

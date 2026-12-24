@@ -13,5 +13,5 @@ datasources:
       derivedFields:
         - name: Følg request
           matcherRegex: '"traceId":"([^"\\]+)"'
-          url: '/d/fitnessapp-logs/fitnessapp-logs?var-environment=All&var-severity=All&var-category=.*&var-search=&var-traceId=$${__value.raw}&from=now-72h&to=now'
+          url: '/d/fitnessapp-logs/fitnessapp-logs?var-environment=All&var-severity=All&var-category=.*&var-search=&var-traceId=$${__value.raw}&from=now-7d&to=now'
           urlDisplayLabel: Følg request
