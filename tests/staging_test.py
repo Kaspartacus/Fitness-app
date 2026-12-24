@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -18,6 +19,7 @@ SPEC.loader.exec_module(staging)
 class StagingTests(unittest.TestCase):
     def setUp(self):
         # Synthetic operator identity; runtime rejection checks remain explicitly tested.
+        uid, gid = staging.os.geteuid(), staging.os.getegid()
         for name in ("geteuid", "getegid"):
             identity = patch.object(staging.os, name, return_value=1001)
             identity.start()
@@ -25,6 +27,21 @@ class StagingTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        lstat = Path.lstat
+
+        def staging_fixture_lstat(path):
+            info = lstat(path)
+            if path in self.root.parents:
+                # Model trusted ancestors while using the CI worker's temporary filesystem.
+                return SimpleNamespace(st_uid=0, st_gid=0, st_mode=info.st_mode & ~0o022)
+            if path.is_relative_to(self.root):
+                return SimpleNamespace(st_uid=1001 if info.st_uid == uid else info.st_uid,
+                                       st_gid=1001 if info.st_gid == gid else info.st_gid, st_mode=info.st_mode)
+            return info
+
+        metadata = patch.object(Path, "lstat", staging_fixture_lstat)
+        metadata.start()
+        self.addCleanup(metadata.stop)
         self.repo = self.root / "repo"
         self.repo.mkdir()
         subprocess.run(["git", "init", "-q", "-b", "feature/synthetic", str(self.repo)], check=True)
@@ -36,8 +53,8 @@ class StagingTests(unittest.TestCase):
             path.write_text("synthetic\n")
         self.git("add", ".")
         self.git("commit", "-qm", "Synthetic baseline")
-        for name in ("runtime/data", "runtime/keys", "backups", "config"):
-            (self.root / name).mkdir(parents=True, exist_ok=True)
+        for name in ("runtime", "runtime/data", "runtime/keys", "backups", "config"):
+            (self.root / name).mkdir(mode=0o700)
         for name in ("settings.json", "server.pfx"):
             (self.root / "config" / name).write_text("synthetic")
         for name, value in (("REPO", self.repo), ("ROOT", self.root / "runtime"),
@@ -89,12 +106,16 @@ class StagingTests(unittest.TestCase):
         (staging.ROOT / "data/fitnessapp.db").write_bytes(b"synthetic database")
         (staging.ROOT / "data/fitnessapp.db-wal").write_bytes(b"synthetic wal")
         (staging.ROOT / "keys/key-synthetic.xml").write_text("synthetic key")
+        (staging.ROOT / "logs").mkdir(mode=0o700)
+        (staging.ROOT / "logs/fitness-0.jsonl").write_text("synthetic log")
         state = {"image": "synthetic-image", "active": False}
         identifier = staging.backup_state(state)
         manifest = json.loads((staging.BACKUPS / identifier / "manifest.json").read_text())
         self.assertEqual(state, manifest["state"])
         self.assertEqual(staging.regular_tree(staging.ROOT / "data"), manifest["trees"]["data"])
         self.assertEqual(staging.regular_tree(staging.ROOT / "keys"), manifest["trees"]["keys"])
+        self.assertEqual({"data", "keys"}, set(manifest["trees"]))
+        self.assertFalse((staging.BACKUPS / identifier / "logs").exists())
 
     def test_storage_symlink_rejected_without_copying_target(self):
         (staging.ROOT / "keys/link").symlink_to(staging.CONFIG / "settings.json")
@@ -183,6 +204,91 @@ class StagingTests(unittest.TestCase):
     @staticmethod
     def fake_docker(*args, **kwargs):
         return ("sha256:" + "a" * 64).encode() if args[:2] == ("image", "inspect") else b""
+
+    def test_deploy_provisions_private_log_source_before_docker_and_records_it(self):
+        plan = self.deploy_plan()
+        logs = staging.ROOT / "logs"
+        self.assertFalse(logs.exists())  # Planning must not create it.
+
+        def docker(*args, **kwargs):
+            self.assertEqual(0o700, stat.S_IMODE(logs.lstat().st_mode))
+            self.assertFalse(logs.is_symlink())
+            return self.fake_docker(*args, **kwargs)
+
+        with (
+            patch.object(staging, "docker", side_effect=docker),
+            patch.object(staging, "running", side_effect=[True, False]),
+            patch.object(staging, "stop"),
+            patch.object(staging, "start"),
+            redirect_stdout(io.StringIO()),
+        ):
+            staging.deploy(plan)
+
+        self.assertEqual(plan["log_source"], staging.read_state()["log_source"])
+        backup = next(staging.BACKUPS.iterdir())
+        self.assertFalse((backup / "logs").exists())
+
+    def test_deploy_rejects_linked_or_public_log_source_before_build_or_stop(self):
+        plan = self.deploy_plan()
+        logs = staging.ROOT / "logs"
+        for target in (staging.ROOT / "data", staging.ROOT / "missing"):
+            with self.subTest(target=target):
+                logs.symlink_to(target, target_is_directory=True)
+                with patch.object(staging, "docker") as docker, self.assertRaises(staging.Refused):
+                    staging.deploy(plan)
+                self.assertEqual(target, logs.readlink())
+                docker.assert_not_called()
+                logs.unlink()
+        logs.mkdir(mode=0o700)
+        logs.chmod(0o755)
+        with patch.object(staging, "docker") as docker, self.assertRaises(staging.Refused):
+            staging.deploy(plan)
+        docker.assert_not_called()
+        self.assertEqual(0o755, stat.S_IMODE(logs.lstat().st_mode))
+
+    def test_recovery_recreates_missing_log_source_before_stopping_current_release(self):
+        old = {"image": "old", "config": "old-config", "compose": "old-compose", "active": False,
+               "log_source": staging.log_source()}
+        logs = staging.ROOT / "logs"
+        backup = staging.backup_state(old)
+        plan = staging.make_plan("recover", backup=backup)
+        self.assertEqual(old["log_source"], plan["restore"]["deployment"]["log_source"])
+        self.assertFalse(logs.exists())
+        self.assertIn("create private application log directory", plan["actions"][0])
+
+        def verify_before_stop(_):
+            self.assertEqual(0o700, stat.S_IMODE(logs.lstat().st_mode))
+            self.assertEqual([], list(logs.iterdir()))
+
+        with (
+            patch.object(staging, "validate_target"),
+            patch.object(staging, "stop", side_effect=verify_before_stop) as stop,
+            patch.object(staging, "docker") as docker,
+        ):
+            staging.execute(plan)
+        stop.assert_called_once()
+        docker.assert_called_once()
+        self.assertEqual("up", docker.call_args.args[0])
+        self.assertEqual(old, staging.read_state())
+        self.assertFalse((staging.BACKUPS / backup / "logs").exists())
+
+    def test_recovery_refuses_linked_log_source_before_stopping_current_release(self):
+        state = {"image": "old", "config": "old-config", "compose": "old-compose", "active": False,
+                 "log_source": staging.log_source()}
+        backup = staging.backup_state(state)
+        logs = staging.ROOT / "logs"
+        logs.symlink_to(staging.ROOT / "data", target_is_directory=True)
+        plan = staging.make_plan("recover", backup=backup)
+        with (
+            patch.object(staging, "validate_target"),
+            patch.object(staging, "stop") as stop,
+            patch.object(staging, "docker") as docker,
+            self.assertRaises(staging.Refused),
+        ):
+            staging.execute(plan)
+        stop.assert_not_called()
+        docker.assert_not_called()
+        self.assertTrue(logs.is_symlink())
 
     def test_migration_failure_restores_pair_and_never_starts_candidate(self):
         plan = self.deploy_plan()
@@ -407,6 +513,8 @@ class StagingTests(unittest.TestCase):
         self.assertEqual("fitness-app-staging-app-1", plan["resources"]["container"])
         self.assertEqual("fitness-app-staging_default", plan["resources"]["network"])
         self.assertEqual(f"fitness-app-staging:{plan['source']['commit']}", plan["resources"]["image"])
+        self.assertEqual({"host_directory": str(staging.ROOT / "logs"), "container_directory": "/var/lib/fitness-staging/logs",
+                          "owner": "1001:1001", "mode": "0700"}, plan["log_source"])
         self.assertTrue(any("on failure" in action and "remove failed first-deploy" in action for action in plan["actions"]))
 
     def test_recovery_plan_shows_backup_deployment_not_current_deployment(self):

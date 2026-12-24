@@ -28,7 +28,8 @@ compactor:
   delete_request_store: filesystem
 limits_config:
   retention_period: 72h
-  ingestion_rate_mb: 0.02
+  # About 1.27 GiB of accepted log lines in 72 hours before storage overhead.
+  ingestion_rate_mb: 0.005
   ingestion_burst_size_mb: 1
   max_line_size: 64KB
   max_query_lookback: 72h

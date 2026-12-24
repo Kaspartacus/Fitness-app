@@ -64,6 +64,14 @@ The image's default non-root UID remains 1654 for other explicitly configured us
 never run staging as root. Data is mounted at `/var/lib/fitness-staging/data`, and
 keys at `/var/lib/fitness-staging/keys`; neither is in public assets/build context.
 
+An approved deploy provisions a separate private `logs` directory and mounts it
+at `/var/lib/fitness-staging/logs`. It holds the bounded application log spool
+outside the paired database/key backups. Restoring a monitored release can
+create a missing private spool; the backup does not restore log history. See
+the [private monitoring setup](../../monitoring/README.md#private-dashboard-on-dev-staging)
+for dashboard access and independent operation. Older releases keep their saved
+Compose configuration and can start or restore without the mount.
+
 `config/settings.json` contains a separate staging signing key and certificate
 password; use `settings.example.json` as an invalid-placeholder template and replace
 values privately. `config/server.pfx` contains only the server certificate/private

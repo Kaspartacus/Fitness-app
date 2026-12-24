@@ -192,6 +192,11 @@ def maintain_retention():
         print("Staging succeeded; retention cleanup deferred for operator inspection", file=sys.stderr)
 
 
+def log_source():
+    return {"host_directory": str(ROOT / "logs"), "container_directory": "/var/lib/fitness-staging/logs",
+            "owner": f"{APP_UID}:{APP_GID}", "mode": "0700"}
+
+
 def make_plan(operation, branch=None, backup=None):
     if any(os.environ.get(key) for key in
            ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "COMPOSE_FILE", "COMPOSE_PROJECT_NAME")):
@@ -214,6 +219,7 @@ def make_plan(operation, branch=None, backup=None):
                              "after_success_only": True, "scope": "staging backups, failed snapshots, unreferenced releases and staging image tags"}
     if operation == "deploy":
         plan["source"] = source(branch or "")
+        plan["log_source"] = log_source()
         plan["resources"]["image"] = f"fitness-app-staging:{plan['source']['commit']}"
         plan["configuration"] = file_hashes(CONFIG, ["settings.json", "server.pfx"])
     if operation == "recover":
@@ -226,6 +232,8 @@ def make_plan(operation, branch=None, backup=None):
         deployment = None if restored is None else {
             name: restored.get(name) for name in ("branch", "commit", "image", "config", "compose", "active")
         }
+        if restored and "log_source" in restored:
+            deployment["log_source"] = restored["log_source"]
         fingerprints = None
         if deployment and deployment["config"] and Path(deployment["config"]).is_dir():
             fingerprints = file_hashes(Path(deployment["config"]), ["settings.json", "server.pfx"])
@@ -236,7 +244,8 @@ def make_plan(operation, branch=None, backup=None):
         }
         plan["resources"]["image"] = deployment["image"] if deployment else None
     plan["actions"] = {
-        "deploy": ["build exact commit locally", "stop staging writers", "back up paired database/keys and old deployment",
+        "deploy": ["verify or create private application log directory outside backups", "build exact commit locally",
+                   "stop staging writers", "back up paired database/keys and old deployment",
                    "run explicit migrations", "recreate application and verify health",
                    "on failure restore paired backup and previous image/config; remove failed first-deploy container if no previous deployment"],
         "cleanup": ["delete only the listed staging directories and unused image tags; preserve live state"],
@@ -251,6 +260,8 @@ def make_plan(operation, branch=None, backup=None):
         plan["actions"] = ["stop staging writers", "preserve failed state", "restore selected database/key pair",
                            plan["restore"]["container_action"],
                            "start restored deployment and verify readiness" if plan["restore"]["start_after_restore"] else "leave staging stopped"]
+        if deployment and "log_source" in deployment:
+            plan["actions"].insert(0, "verify or create private application log directory outside backups")
     return plan
 
 
@@ -269,15 +280,37 @@ def require_user():
 
 
 def private_directory(path):
-    if not path.is_dir() or path.is_symlink():
+    for parent in reversed(path.parents):
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, APP_UID) or info.st_mode & 0o022:
+            raise Refused("Staging storage has an unsafe ancestor directory")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
         raise Refused("Staging private directories must be provisioned before mutation")
-    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise Refused("Staging private directories must be provisioned before mutation")
     if info.st_uid != APP_UID or info.st_mode & 0o077:
         raise Refused("Staging directories must be codex-owned and mode 0700")
-    for parent in path.parents:
-        info = parent.lstat()
-        if stat.S_ISLNK(info.st_mode) or info.st_uid not in (0, APP_UID) or info.st_mode & 0o022:
-            raise Refused("Staging storage has an unsafe ancestor directory")
+    return info
+
+
+def validate_log_source(deployment, *, provision=False):
+    # Earlier releases retain their original Compose and do not require this mount.
+    if not deployment or "log_source" not in deployment:
+        return
+    if deployment.get("log_source") != log_source():
+        raise Refused("Unexpected staging log source")
+    path = ROOT / "logs"
+    if provision:
+        private_directory(ROOT)
+        try:
+            path.mkdir(mode=0o700)
+        except FileExistsError:
+            pass  # Inspect the directory itself; never repair or follow an existing entry.
+    info = private_directory(path)
+    if info.st_gid != APP_GID or stat.S_IMODE(info.st_mode) != 0o700:
+        raise Refused("Staging log directory must be codex-owned and mode 0700")
 
 
 def validate_target():
@@ -334,6 +367,7 @@ def stop(state):
 def start(state, *, recreate=False):
     if not state:
         raise Refused("No deployed staging version; deploy a feature branch first")
+    validate_log_source(state)
     if recreate:
         docker("up", "-d", "--no-build", "--pull", "never", "--force-recreate", "app",
                image=state["image"], config=state["config"], compose=state["compose"])
@@ -378,9 +412,11 @@ def backup_state(state):
 def recover(identifier):
     destination = BACKUPS / identifier
     manifest = json.loads((destination / "manifest.json").read_text())
+    state = manifest["state"]
     for name in ("data", "keys"):
         if regular_tree(destination / name) != manifest["trees"][name]:
             raise Refused("Backup is incomplete or corrupt; staging remains stopped")
+    validate_log_source(state, provision=True)
     # Prepare BOTH replacements before touching live directories. A durable journal
     # makes every subsequent rename resumable with the same paired backup.
     journal = ROOT / "restoring.json"
@@ -416,7 +452,6 @@ def recover(identifier):
             os.rename(staging, live)
         if regular_tree(live) != manifest["trees"][name]:
             raise Refused("Interrupted restore cannot verify the paired live state")
-    state = manifest["state"]
     temporary = ROOT / "restoring.tmp"
     temporary.write_bytes(encoded({"backup": identifier, "failed": failed.name, "phase": "container"}))
     os.replace(temporary, journal)
@@ -452,6 +487,7 @@ def deploy(plan):
     archive = git("archive", "--format=tar", plan["source"]["commit"])
     if sha(archive) != plan["source"]["archive_sha256"]:
         raise Refused("Source snapshot changed after approval")
+    validate_log_source({"log_source": plan["log_source"]}, provision=True)
     release = ROOT / "releases" / uuid.uuid4().hex
     release.mkdir(parents=True, mode=0o700)
     config = release / "config"
@@ -495,7 +531,8 @@ def deploy(plan):
         raise
     save_pending({"previous": previous, "candidate": plan["source"], "backup": identifier})
     print(f"Verified pre-migration backup: {identifier}", flush=True)
-    candidate = {**plan["source"], "image": image, "config": str(config), "compose": str(compose), "active": True}
+    candidate = {**plan["source"], "image": image, "config": str(config), "compose": str(compose), "active": True,
+                 "log_source": plan["log_source"]}
     try:
         docker("run", "--rm", "--no-deps", "--pull", "never", "app", "migrate-staging",
                image=image, config=config, compose=compose)
@@ -542,12 +579,15 @@ def execute(plan):
                 save_state(state)
         elif operation in ("start", "restart"):
             if operation == "restart":
+                validate_log_source(state)
                 stop(state)
             start(state)
             state["active"] = True
             save_state(state)
         elif operation == "backup":
             active = running(state)
+            if active:
+                validate_log_source(state)
             stop(state)
             try:
                 if state:
@@ -560,6 +600,7 @@ def execute(plan):
         elif operation == "cleanup":
             cleanup(fresh["cleanup"])
         elif operation == "recover":
+            validate_log_source(fresh["restore"]["deployment"], provision=True)
             stop(state)
             recover(plan["backup"])
             (ROOT / "pending.json").unlink(missing_ok=True)
