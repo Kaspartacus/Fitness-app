@@ -14,7 +14,7 @@ internal sealed class LogSpool(IConfiguration configuration, IWebHostEnvironment
     private const int FileBytes = 5 * 1024 * 1024;
     private const int EntryBytes = 64 * 1024;
     private static readonly TimeSpan SweepInterval = TimeSpan.FromHours(1);
-    private static readonly TimeSpan Retention = TimeSpan.FromHours(72);
+    private static readonly TimeSpan Retention = TimeSpan.FromDays(7);
     private static readonly TimeSpan ActiveFileLimit = TimeSpan.FromHours(24);
     private readonly Channel<PendingLog> queue = Channel.CreateBounded<PendingLog>(new BoundedChannelOptions(256)
     {

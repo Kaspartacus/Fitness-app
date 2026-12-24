@@ -15,8 +15,8 @@ public sealed class LogSpoolTests
         using var storage = new TestAppStorage();
         var (application, spool) = CreateApplication(storage);
         var clock = new SpoolClock();
-        var expired = WriteSlot(spool, 0, clock.GetUtcNow().AddHours(-73).UtcDateTime);
-        var nearExpiry = WriteSlot(spool, 1, clock.GetUtcNow().AddHours(-71).UtcDateTime);
+        var expired = WriteSlot(spool, 0, clock.GetUtcNow().AddDays(-7).AddHours(-1).UtcDateTime);
+        var nearExpiry = WriteSlot(spool, 1, clock.GetUtcNow().AddDays(-7).AddHours(1).UtcDateTime);
         var fresh = WriteSlot(spool, 2, clock.GetUtcNow().AddHours(-1).UtcDateTime);
         var unrelated = Path.Combine(spool, "unrelated.jsonl");
         File.WriteAllText(unrelated, "synthetic");
