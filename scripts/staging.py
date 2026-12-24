@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Manual Dev staging. Ask the human before every Docker mutation.
+"""Manual Dev staging. An explicit deploy request covers one staging transaction.
 
-The interactive plan confirmation is an operator guard, not a security boundary
-against a user with full Docker access. See deploy/staging/README.md.
+Plan confirmation is an operator guard, not a security boundary against a user
+with full Docker access. See deploy/staging/README.md.
 """
 import argparse
 import fcntl
@@ -446,6 +446,7 @@ def extract_snapshot(archive, destination):
 
 
 def deploy(plan):
+    started_at = time.monotonic()
     previous = plan["state"]
     if shutil.disk_usage(ROOT).free < 2 * 1024 ** 3 or shutil.disk_usage(tempfile.gettempdir()).free < 512 * 1024 ** 2:
         raise Refused("Insufficient build/backup disk headroom; no cleanup performed")
@@ -472,8 +473,11 @@ def deploy(plan):
         for name in ("Dockerfile", ".dockerignore"):
             shutil.copy2(REPO / name, Path(build) / name)
         tag = f"fitness-app-staging:{plan['source']['commit']}"
+        build_started_at = time.monotonic()
+        print(f"Building staging image for {plan['source']['commit'][:7]}", flush=True)
         docker("build", "--label", "com.fitness-app.staging=true", "--label", f"org.opencontainers.image.revision={plan['source']['commit']}",
                "--tag", tag, build)
+        print(f"Image build finished in {time.monotonic() - build_started_at:.1f}s", flush=True)
     image = docker("image", "inspect", "--format", "{{.Id}}", tag).decode().strip()
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise Refused("Cannot record immutable built image identity")
@@ -483,6 +487,7 @@ def deploy(plan):
     if previous:
         previous["active"] = was_running
     save_pending({"previous": previous, "candidate": plan["source"], "backup": None})
+    print("Stopping staging briefly to verify a paired backup and update the app", flush=True)
     stop(previous)
     if running(previous):
         raise Refused("Staging writers did not stop")
@@ -511,6 +516,7 @@ def deploy(plan):
         raise Refused(f"Update failed; paired state restored from {identifier}")
     (ROOT / "pending.json").unlink(missing_ok=True)
     print(f"Healthy: {candidate['branch']} {candidate['commit']} {image}")
+    print(f"Staging ready after {time.monotonic() - started_at:.1f}s", flush=True)
 
 
 def execute(plan):
@@ -567,12 +573,17 @@ def execute(plan):
             maintain_retention()
 
 
-def confirm(plan):
+def confirm(plan, plan_fingerprint=None):
+    fingerprint = sha(encoded(plan))
+    if plan_fingerprint is not None:
+        if plan["operation"] != "deploy" or plan_fingerprint != fingerprint:
+            raise Refused("Deployment plan fingerprint did not match; no Docker mutation performed")
+        return
     # A TTY can be driven by Codex. This is deliberately an operator guard, not
-    # an authorization service. Codex must obtain the human's chat approval first.
+    # an authorization service. The operator must already have human authorization.
     if not sys.stdin.isatty():
         raise Refused("A terminal confirmation is required; ask the human before running this mutation")
-    phrase = f"{plan['operation']} {sha(encoded(plan))[:16]}"
+    phrase = f"{plan['operation']} {fingerprint[:16]}"
     try:
         answer = input(f"After explicit human approval, type '{phrase}' to execute exactly this plan: ")
     except EOFError:
@@ -587,7 +598,10 @@ def main():
     parser.add_argument("--operation", choices=sorted(MUTATIONS), default="deploy")
     parser.add_argument("--branch")
     parser.add_argument("--backup")
+    parser.add_argument("--plan-fingerprint", help="Exact fingerprint from a previous deploy plan")
     args = parser.parse_args()
+    if args.plan_fingerprint is not None and args.command != "deploy":
+        parser.error("--plan-fingerprint is only supported for deploy")
     try:
         validate_target()
         if args.command == "status":
@@ -602,8 +616,11 @@ def main():
             operation = args.operation if args.command == "plan" else args.command
             plan = make_plan(operation, args.branch, args.backup)
             print(json.dumps(plan, indent=2, sort_keys=True), flush=True)
-            if args.command != "plan":
-                confirm(plan)
+            if args.command == "plan":
+                if operation == "deploy":
+                    print(f"Deployment plan fingerprint: {sha(encoded(plan))}", file=sys.stderr)
+            else:
+                confirm(plan, args.plan_fingerprint)
                 execute(plan)
         return 0
     except (Refused, OSError, ValueError, KeyError) as error:

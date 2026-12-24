@@ -14,29 +14,31 @@ changes. An administrator can perform the one-time setup; do not change permissi
 or weaken security controls silently. No installer or privilege-changing command
 is run by the staging tooling.
 
-**Codex must show the exact operation, branch/commit and affected resources and
-ask the human for approval before every Docker mutation**, including builds,
-deploy/update, start, stop, restart, backup, recovery and deletion. Read-only
-plans/status/log inspection need no further approval. Repository implementation
-approval is not approval to deploy. Do not run a raw Docker command to bypass a
-refused or unapproved operation.
+An explicit owner request to deploy to Dev staging authorizes one transaction.
+It covers the build, verified backup, migration, restart, readiness check,
+rollback on failure and existing retention after success. Tell the owner the
+resolved commit and staging target and proceed on that request. Separate Docker
+mutations such as a standalone restore or cache deletion require their own
+authorization. Read-only planning, status and logs need no confirmation.
+Repository implementation approval alone does not authorize a deployment.
 
-Mutating commands print their plan and require a terminal response containing the
-operation and plan fingerprint. There is no `--yes`, `--approved` or environment
-shortcut. After receiving the human's chat approval, Codex may complete that
-terminal confirmation and verify the result. The fingerprint binds the exact
-plan; state/config/source changes trigger refusal and require fresh approval.
-A terminal can be controlled by the agent: **this confirmation is an operator
-safety check, not technical enforcement against a full-Docker user**. Neither
-AGENTS.md nor a script can constrain that user's root-equivalent authority.
-Use human-reviewed execution approvals when supported by the actual Codex harness;
-automatic approval review does not itself constitute the owner's human approval.
+For deployment, `plan` prints the plan as JSON to stdout and its exact fingerprint
+to stderr. Pass that fingerprint to `deploy --plan-fingerprint` to execute the
+authorized plan in one invocation. A changed plan is refused before mutation.
+Replan and continue if the original request still covers the new plan. Ask the
+owner if the operation or scope needs to change. Deploy also accepts the existing
+interactive confirmation, which remains required for other mutating commands.
+These are operator checks against accidental changes. They do not enforce
+authorization against a user with full Docker access. Run required execution
+approvals through the host's approval mechanism.
 
 ## Strict staging and production separation
 
 - Only a clean, committed, checked-out `feature/*` branch may deploy to staging.
-  Main, detached HEAD, dirty source and remote Docker/Compose target overrides are
-  rejected. No push/commit watcher, automatic deployment or Git merge/pull exists.
+  For latest main, fetch `origin/main` and select a local staging feature branch
+  at that exact commit. Main itself, detached HEAD, dirty source and remote
+  Docker/Compose target overrides are rejected. No push/commit watcher or
+  automatic deployment exists.
 - Target is the local Dev host `dev` with assigned address `192.168.1.193`, fixed
   socket `unix:///var/run/docker.sock`, project `fitness-app-staging`, and fixed
   user-private paths. Docker environment overrides/proxies are discarded; an
@@ -87,7 +89,7 @@ From the selected feature checkout containing the reviewed tooling:
 
 ```bash
 python3 scripts/staging.py plan --branch feature/example
-python3 scripts/staging.py deploy --branch feature/example
+python3 scripts/staging.py deploy --branch feature/example --plan-fingerprint FINGERPRINT
 python3 scripts/staging.py status
 python3 scripts/staging.py logs
 python3 scripts/staging.py plan --operation stop
@@ -105,7 +107,8 @@ python3 scripts/staging.py recover --backup BACKUP_ID
 source and provisioned config. Review the entire transaction: build, quiesce,
 paired backup, explicit migrations, recreate, health checks and recovery if needed.
 The plan names the fixed container/network, proposed image, storage and exact
-commit. Re-run planning and obtain fresh approval when a requested target changes.
+commit. The deploy command reports progress through the build and update, plus
+the elapsed times for the image build and app readiness.
 The selected feature must include staging command/settings support; older branches
 are rejected. Reviewed deployment tooling and its fingerprints are part of the
 plan alongside the exact source archive/commit. The built immutable image ID is

@@ -370,6 +370,57 @@ class StagingTests(unittest.TestCase):
         docker.assert_not_called()
         confirm.assert_not_called()
 
+    def test_deploy_uses_read_only_plan_fingerprint_without_terminal_input(self):
+        branch_args = ["--branch", "feature/synthetic"]
+        plan_output = io.StringIO()
+        fingerprint_output = io.StringIO()
+        with (
+            patch.object(staging, "validate_target"),
+            patch.object(staging, "docker") as docker,
+            patch.object(staging, "execute") as execute,
+            patch.object(staging.sys.stdin, "isatty", return_value=False),
+            patch("builtins.input") as terminal_input,
+        ):
+            with (
+                patch.object(staging.sys, "argv", ["staging.py", "plan", *branch_args]),
+                redirect_stdout(plan_output),
+                redirect_stderr(fingerprint_output),
+            ):
+                self.assertEqual(0, staging.main())
+            execute.assert_not_called()
+            plan = json.loads(plan_output.getvalue())
+            self.assertEqual("feature/synthetic", plan["source"]["branch"])
+            label, fingerprint = fingerprint_output.getvalue().strip().split(": ", 1)
+            self.assertEqual("Deployment plan fingerprint", label)
+            self.assertRegex(fingerprint, r"^[0-9a-f]{64}$")
+            deploy_args = ["staging.py", "deploy", *branch_args, "--plan-fingerprint", fingerprint]
+            with patch.object(staging.sys, "argv", deploy_args), redirect_stdout(io.StringIO()):
+                self.assertEqual(0, staging.main())
+                execute.assert_called_once_with(plan)
+                execute.reset_mock()
+
+                (staging.CONFIG / "settings.json").write_text("changed synthetic config")
+                error = io.StringIO()
+                with redirect_stderr(error):
+                    self.assertEqual(1, staging.main())
+                self.assertIn("fingerprint did not match", error.getvalue())
+                execute.assert_not_called()
+            terminal_input.assert_not_called()
+            docker.assert_not_called()
+
+    def test_fingerprint_option_cannot_authorize_other_operations(self):
+        for operation in ("stop", "start", "restart", "backup", "recover", "cleanup"):
+            with (
+                self.subTest(operation=operation),
+                patch.object(staging.sys, "argv", ["staging.py", operation, "--plan-fingerprint", "0" * 64]),
+                patch.object(staging, "execute") as execute,
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as error,
+            ):
+                staging.main()
+            self.assertEqual(2, error.exception.code)
+            execute.assert_not_called()
+
     def test_root_execution_is_refused(self):
         with patch.object(staging.os, "geteuid", return_value=0), patch.object(staging, "run") as run, self.assertRaises(staging.Refused):
             staging.git("status")
