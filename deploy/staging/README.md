@@ -87,9 +87,10 @@ dropped capabilities, no-new-privileges, 32 MiB temporary storage, and three 10 
 Docker logs. Danish diary dictation can use both CPUs and has headroom for the
 model and ASP.NET Core during inference. SDK builds, image caches, database/mail
 and backups use host storage. Deploy checks for at least 2 GiB free under the
-state root and 512 MiB in temporary storage. Assess actual image/backup size and
-Dev's available RAM before approval. Successful approved deployments and backups
-apply the retention policy below.
+state root and 512 MiB in temporary storage before building. It rechecks the
+state root's 2 GiB minimum after the build and before stopping the existing
+container. Assess actual image/backup size and Dev's available RAM before approval.
+Successful approved deployments and backups apply the retention policy below.
 
 ## Commands through Codex
 
