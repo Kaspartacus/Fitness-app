@@ -30,6 +30,7 @@ APP_UID = APP_GID = 1001
 SOCKET = "unix:///var/run/docker.sock"
 REPO = Path(__file__).resolve().parent.parent
 MUTATIONS = {"deploy", "start", "stop", "restart", "backup", "recover", "cleanup"}
+MIN_STATE_FREE_BYTES = 2 * 1024 ** 3
 
 
 class Refused(Exception):
@@ -245,6 +246,7 @@ def make_plan(operation, branch=None, backup=None):
         plan["resources"]["image"] = deployment["image"] if deployment else None
     plan["actions"] = {
         "deploy": ["verify or create private application log directory outside backups", "build exact commit locally",
+                   "recheck disk headroom before stopping staging writers",
                    "stop staging writers", "back up paired database/keys and old deployment",
                    "run explicit migrations", "recreate application and verify health",
                    "on failure restore paired backup and previous image/config; remove failed first-deploy container if no previous deployment"],
@@ -483,7 +485,7 @@ def extract_snapshot(archive, destination):
 def deploy(plan):
     started_at = time.monotonic()
     previous = plan["state"]
-    if shutil.disk_usage(ROOT).free < 2 * 1024 ** 3 or shutil.disk_usage(tempfile.gettempdir()).free < 512 * 1024 ** 2:
+    if shutil.disk_usage(ROOT).free < MIN_STATE_FREE_BYTES or shutil.disk_usage(tempfile.gettempdir()).free < 512 * 1024 ** 2:
         raise Refused("Insufficient build/backup disk headroom; no cleanup performed")
     archive = git("archive", "--format=tar", plan["source"]["commit"])
     if sha(archive) != plan["source"]["archive_sha256"]:
@@ -514,6 +516,8 @@ def deploy(plan):
         docker("build", "--label", "com.fitness-app.staging=true", "--label", f"org.opencontainers.image.revision={plan['source']['commit']}",
                "--tag", tag, build)
         print(f"Image build finished in {time.monotonic() - build_started_at:.1f}s", flush=True)
+    if shutil.disk_usage(ROOT).free < MIN_STATE_FREE_BYTES:
+        raise Refused("Insufficient backup disk headroom after build (2 GiB required before stopping staging)")
     image = docker("image", "inspect", "--format", "{{.Id}}", tag).decode().strip()
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise Refused("Cannot record immutable built image identity")

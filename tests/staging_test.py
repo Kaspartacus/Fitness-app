@@ -374,6 +374,24 @@ class StagingTests(unittest.TestCase):
                 staging.deploy(plan)
         docker.assert_not_called()
 
+    def test_build_that_consumes_backup_headroom_leaves_live_staging_unchanged(self):
+        plan = self.deploy_plan()
+        enough = SimpleNamespace(free=10 * 1024 ** 3)
+        low = SimpleNamespace(free=1024 ** 3)
+        with (
+            patch.object(staging.shutil, "disk_usage", side_effect=[enough, enough, low]),
+            patch.object(staging, "docker") as docker,
+            patch.object(staging, "stop") as stop,
+            self.assertRaisesRegex(staging.Refused, "backup disk headroom after build"),
+        ):
+            staging.deploy(plan)
+        docker.assert_called_once()
+        self.assertEqual("build", docker.call_args.args[0])
+        stop.assert_not_called()
+        self.assertEqual(plan["state"], staging.read_state())
+        self.assertFalse((staging.ROOT / "pending.json").exists())
+        self.assertEqual([], list(staging.BACKUPS.iterdir()))
+
     def interrupted_restore(self, fail_at):
         (staging.ROOT / "data/db").write_text("old")
         (staging.ROOT / "keys/key").write_text("old key")
