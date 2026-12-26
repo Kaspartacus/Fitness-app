@@ -16,26 +16,34 @@ public sealed class CalendarClient(IHttpClientFactory httpClientFactory)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public async Task<CalendarClientResult<CalendarRangeResponse>> GetRangeAsync(DateOnly from, DateOnly to,
+    public Task<CalendarClientResult<CalendarRangeResponse>> GetRangeAsync(DateOnly from, DateOnly to,
         CancellationToken cancellationToken = default)
     {
         if (to < from || to.DayNumber - from.DayNumber + 1 > 93)
         {
-            return new(default, "Kalenderperioden er ugyldig.");
+            return Task.FromResult<CalendarClientResult<CalendarRangeResponse>>(new(default, "Kalenderperioden er ugyldig."));
         }
 
         var start = from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var end = to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        return GetAsync<CalendarRangeResponse>($"api/calendar?from={start}&to={end}", cancellationToken);
+    }
+
+    public Task<CalendarClientResult<NextCalendarActivityResponse>> GetNextAsync(CancellationToken cancellationToken = default)
+        => GetAsync<NextCalendarActivityResponse>("api/calendar/next", cancellationToken);
+
+    private async Task<CalendarClientResult<T>> GetAsync<T>(string path, CancellationToken cancellationToken)
+    {
         try
         {
             using var response = await httpClientFactory.CreateClient(AuthenticationClient.ClientName)
-                .GetAsync($"api/calendar?from={start}&to={end}", cancellationToken);
+                .GetAsync(path, cancellationToken);
             if (response.IsSuccessStatusCode)
             {
-                var range = await response.Content.ReadFromJsonAsync<CalendarRangeResponse>(JsonOptions, cancellationToken);
-                return range is null
+                var value = await response.Content.ReadFromJsonAsync<T>(JsonOptions, cancellationToken);
+                return value is null
                     ? new(default, "Serveren returnerede ikke et gyldigt kalendersvar. Prøv igen.")
-                    : new(range);
+                    : new(value);
             }
 
             return response.StatusCode switch

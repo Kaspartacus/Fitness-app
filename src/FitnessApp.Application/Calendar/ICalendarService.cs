@@ -48,6 +48,8 @@ public sealed record CalendarMoveResult(CalendarMoveStatus Status);
 
 public interface ICalendarService
 {
+    Task<CalendarActivityData?> GetNextAsync(string userId, CancellationToken cancellationToken);
+
     Task<CalendarRangeData> GetRangeAsync(string userId, DateOnly from, DateOnly to,
         CancellationToken cancellationToken);
 

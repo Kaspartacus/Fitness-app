@@ -26,53 +26,6 @@
 
         <HomeFocus />
 
-        <section class="dashboard-grid home-module-grid" aria-label="Appens områder">
-
-            <article class="dashboard-card">
-                <p class="overline">Træning</p>
-                <h2>Styrketræning</h2>
-                <p>Opret og tilpas dine egne programmer med øvelser.</p>
-                <div class="dashboard-strength-actions">
-                    <a class="button button-primary button-link" href="/styrke">Styrketræning</a>
-                    <a class="button button-secondary button-link" href="/progression">Se styrkeprogression</a>
-                </div>
-            </article>
-
-            <article class="dashboard-card dashboard-card-accent">
-                <p class="overline">Træning</p>
-                <h2>Løb</h2>
-                <p>Opret en personlig løbeplan, følg dine planlagte ture, og registrér dine resultater.</p>
-                <div class="dashboard-strength-actions">
-                    <a class="button button-primary button-link" href="/loeb">Åbn løb</a>
-                    <a class="button button-secondary button-link" href="/progression/loeb">Se løbeprogression</a>
-                </div>
-            </article>
-
-            <article class="dashboard-card">
-                <p class="overline">Overblik</p>
-                <h2>Kost</h2>
-                <p>Registrér dagens måltider med fødevarer fra DTU Frida og følg dine ernæringsmål.</p>
-                <a class="button button-primary button-link" href="/kost">Åbn kost</a>
-            </article>
-
-            <article class="dashboard-card">
-                <p class="overline">Overblik</p>
-                <h2>Kalender</h2>
-                <p>Se ugens planlagte og gennemførte løbe- og styrketræninger samlet ét sted.</p>
-                <a class="button button-primary button-link" href="/kalender">Åbn kalender</a>
-            </article>
-
-            @if (user.Roles.Contains("Admin", StringComparer.Ordinal))
-            {
-                <article class="dashboard-card dashboard-card-accent">
-                    <p class="overline">Administration</p>
-                    <h2>Brugeranmodninger</h2>
-                    <p>Gennemgå nye registreringer, og godkend eller afvis adgang.</p>
-                    <a class="button button-primary button-link" href="/administration/registreringer">Åbn administration</a>
-                </article>
-            }
-        </section>
-
         <StrengthBottomNavigation Active="home" />
     }
     else if (errorMessage is not null)

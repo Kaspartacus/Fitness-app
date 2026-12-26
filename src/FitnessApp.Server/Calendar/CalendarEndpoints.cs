@@ -15,8 +15,16 @@ internal static class CalendarEndpoints
     {
         var group = app.MapGroup("/api/calendar").RequireAuthorization();
         group.MapGet("", GetRangeAsync);
+        group.MapGet("/next", GetNextAsync);
         group.MapPut("/running/{sessionId:guid}/move", MoveRunningOccurrenceAsync);
         group.MapPut("/strength/{programId:guid}/workouts/{workoutId:guid}/move", MoveStrengthOccurrenceAsync);
+    }
+
+    private static async Task<IResult> GetNextAsync(ClaimsPrincipal user, ICalendarService service,
+        CancellationToken cancellationToken)
+    {
+        var activity = await service.GetNextAsync(Owner(user), cancellationToken);
+        return Results.Ok(new NextCalendarActivityResponse(activity is null ? null : Map(activity)));
     }
 
     private static async Task<IResult> GetRangeAsync(

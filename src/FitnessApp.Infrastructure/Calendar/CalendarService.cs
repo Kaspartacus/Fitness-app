@@ -10,6 +10,81 @@ public sealed class CalendarService(FitnessDbContext db, TimeProvider timeProvid
 {
     private static readonly TimeZoneInfo CopenhagenTimeZone = FindCopenhagenTimeZone();
 
+    public async Task<CalendarActivityData?> GetNextAsync(string userId, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return null;
+        }
+
+        var today = Today();
+        var weekEnd = today.AddDays(6);
+        var next = await FirstUpcomingAsync(userId, today, weekEnd, cancellationToken);
+        if (next is not null)
+        {
+            return next;
+        }
+
+        var nextRunDate = await (from session in db.RunningSessions.AsNoTracking()
+                                 join plan in db.RunningPlans.AsNoTracking() on session.PlanId equals plan.Id
+                                 where plan.UserId == userId && plan.IsActive &&
+                                       !db.RunningResults.Any(result => result.UserId == userId && result.SessionId == session.Id)
+                                 let effectiveDate = db.CalendarOccurrenceMoves
+                                     .Where(move => move.UserId == userId && move.Kind == CalendarOccurrenceKind.Running &&
+                                         move.ScopeId == plan.Id && move.SourceId == session.Id && move.OriginalDate == session.Date)
+                                     .Select(move => (DateOnly?)move.TargetDate).FirstOrDefault() ?? session.Date
+                                 where effectiveDate > weekEnd
+                                 orderby effectiveDate
+                                 select (DateOnly?)effectiveDate)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (await StrengthSchedulesFor(userId).AnyAsync(cancellationToken))
+        {
+            // Each future move or scheduled completion can suppress one weekly occurrence.
+            // A week per suppression plus one more week bounds the search regardless of their dates.
+            var suppressedDates = db.CalendarOccurrenceMoves.Where(move =>
+                    move.UserId == userId && move.Kind == CalendarOccurrenceKind.Strength && move.OriginalDate >= today)
+                .Select(move => (DateOnly?)move.OriginalDate)
+                .Concat(db.CompletedWorkouts.Where(workout => workout.UserId == userId &&
+                        workout.ScheduledOccurrenceDate >= today)
+                    .Select(workout => workout.ScheduledOccurrenceDate));
+            var suppressedCount = await suppressedDates.CountAsync(cancellationToken);
+            var lastStrengthDay = Math.Min(weekEnd.DayNumber + 7L * suppressedCount, DateOnly.MaxValue.DayNumber - 1);
+            var lastStrengthSearchDate = DateOnly.FromDayNumber((int)lastStrengthDay);
+            var end = nextRunDate is { } runDate && runDate < lastStrengthSearchDate ? runDate : lastStrengthSearchDate;
+            for (var start = weekEnd.AddDays(1); start <= end;)
+            {
+                var through = end.DayNumber - start.DayNumber < 27 ? end : start.AddDays(27);
+                next = await FirstUpcomingAsync(userId, start, through, cancellationToken);
+                if (next is not null)
+                {
+                    return next;
+                }
+
+                start = through.AddDays(1);
+            }
+        }
+
+        return nextRunDate is { } date
+            ? await FirstUpcomingAsync(userId, date, date, cancellationToken)
+            : null;
+    }
+
+    private async Task<CalendarActivityData?> FirstUpcomingAsync(string userId, DateOnly start, DateOnly end,
+        CancellationToken cancellationToken)
+    {
+        var range = await GetRangeAsync(userId, start, end, cancellationToken);
+        return range.Activities.FirstOrDefault(activity =>
+            activity.State is CalendarActivityState.Planned or CalendarActivityState.Started);
+    }
+
+    private IQueryable<StrengthScheduleRow> StrengthSchedulesFor(string userId) =>
+        from schedule in db.ProgramScheduleEntries.AsNoTracking()
+        join program in db.StrengthPrograms.AsNoTracking() on schedule.ProgramId equals program.Id
+        join workout in db.ProgramWorkouts.AsNoTracking() on schedule.WorkoutId equals (Guid?)workout.Id
+        where program.UserId == userId && schedule.WorkoutId != null && workout.ProgramId == program.Id
+        select new StrengthScheduleRow(program.Id, workout.Id, workout.Name, schedule.DayOfWeek);
+
     public async Task<CalendarRangeData> GetRangeAsync(string userId, DateOnly rangeStart, DateOnly rangeEnd,
         CancellationToken cancellationToken)
     {
@@ -121,17 +196,7 @@ public sealed class CalendarService(FitnessDbContext db, TimeProvider timeProvid
             }
         }
 
-        var strengthSchedules = await (from schedule in db.ProgramScheduleEntries.AsNoTracking()
-                                       join program in db.StrengthPrograms.AsNoTracking() on schedule.ProgramId equals program.Id
-                                       join workout in db.ProgramWorkouts.AsNoTracking() on schedule.WorkoutId equals (Guid?)workout.Id
-                                       where program.UserId == userId && schedule.WorkoutId != null &&
-                                             workout.ProgramId == program.Id
-                                       select new StrengthScheduleRow(
-                                           program.Id,
-                                           workout.Id,
-                                           workout.Name,
-                                           schedule.DayOfWeek))
-            .ToListAsync(cancellationToken);
+        var strengthSchedules = await StrengthSchedulesFor(userId).ToListAsync(cancellationToken);
 
         var today = Today();
         var firstScheduledStrengthDate = rangeStart < today ? today : rangeStart;

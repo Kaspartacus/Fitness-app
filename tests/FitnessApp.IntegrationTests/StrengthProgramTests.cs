@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using FitnessApp.Application.Authentication;
 using FitnessApp.Contracts.Authentication;
+using FitnessApp.Contracts.Calendar;
 using FitnessApp.Contracts.Strength;
 using FitnessApp.Domain.Strength;
 using FitnessApp.Domain.Users;
@@ -832,6 +833,35 @@ public sealed class StrengthProgramTests
         var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
         Assert.Equal(2, await db.ProgramWorkouts.CountAsync());
         Assert.Equal(5, await db.ProgramExercises.CountAsync());
+    }
+
+    [Fact]
+    public async Task NextCalendarActivityFindsTheNextWeeklyWorkoutWhenTheFirstOneWasMovedLater()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        using var owner = await Login(factory);
+        var program = await Create(owner);
+        var workout = program.Workouts[0];
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,
+            TimeZoneInfo.FindSystemTimeZoneById("Europe/Copenhagen")).DateTime);
+        var firstDate = today.AddDays(1);
+        var schedule = Week();
+        var index = schedule.FindIndex(entry => entry.DayOfWeek == firstDate.DayOfWeek);
+        schedule[index] = new ScheduleEntryRequest(firstDate.DayOfWeek, workout.Id);
+        using var scheduled = await owner.PutAsJsonAsync($"{Programs}/{program.Id}/schedule",
+            new ScheduleResponse(program.Version, schedule));
+        Assert.Equal(HttpStatusCode.NoContent, scheduled.StatusCode);
+
+        using var moved = await owner.PutAsJsonAsync($"/api/calendar/strength/{program.Id}/workouts/{workout.Id}/move",
+            new MoveCalendarOccurrenceRequest(firstDate, firstDate.AddDays(10)));
+        Assert.Equal(HttpStatusCode.NoContent, moved.StatusCode);
+        var next = (await owner.GetFromJsonAsync<NextCalendarActivityResponse>("/api/calendar/next"))?.Activity;
+        Assert.NotNull(next);
+        Assert.Equal(firstDate.AddDays(7), next.Date);
+        Assert.Equal(CalendarActivityType.Strength, next.Type);
+        Assert.Equal(workout.Id, next.StrengthWorkoutId);
+        Assert.Equal(workout.Name, next.Title);
     }
 
     [Fact]
