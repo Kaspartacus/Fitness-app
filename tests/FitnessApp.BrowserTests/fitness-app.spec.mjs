@@ -185,9 +185,16 @@ test('manage personal goals and see the next three weeks on Home', async ({ page
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
   const dateAfter = days => new Date(Date.parse(today) + days * 86_400_000).toISOString().slice(0, 10);
   const management = page.getByRole('heading', { name: 'Mine mål', exact: true, level: 1 });
-  const upcoming = page.getByRole('region', { name: 'Kommende træning', exact: true });
-  const homeGoals = page.getByRole('region', { name: 'Mine mål', exact: true });
+  const upcoming = page.getByRole('region', { name: 'Næste træning', exact: true });
+  const homeGoals = page.getByRole('region', { name: 'Åbne mål', exact: true });
+  const nav = page.getByRole('navigation', { name: 'Hovednavigation' });
   const goalCard = title => page.getByRole('article').filter({ hasText: title });
+
+  async function openGoalsFromProfile() {
+    await page.getByRole('link', { name: 'Profil og indstillinger' }).click();
+    await page.getByRole('link', { name: /Mine mål/ }).click();
+    await expect(management).toBeVisible();
+  }
 
   async function createGoal(title, dueDate, target) {
     await page.getByRole('button', { name: 'Opret mål', exact: true }).click();
@@ -200,11 +207,23 @@ test('manage personal goals and see the next three weeks on Home', async ({ page
     await expect(goalCard(title)).toBeVisible();
   }
 
-  await evidence.step('Show an upcoming workout and an empty goals state on Home', async () => {
+  await evidence.step('Show an empty workout state and preserve the main navigation on Home', async () => {
+    const empty = route => route.fulfill({ json: { activity: null } });
+    await page.route('**/api/calendar/next', empty, { times: 1 });
     await page.goto('/login');
     const login = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/auth/login');
     await submitLogin(page, adminEmail);
     await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+    await expect(upcoming).toContainText('Du har ingen planlagte træninger');
+    await expect(homeGoals).toContainText('Du har ingen åbne mål de næste 21 dage.');
+    await expect(nav.getByRole('link', { name: 'Hjem' })).toHaveAttribute('aria-current', 'page');
+    await expect(nav.getByRole('link')).toHaveCount(5);
+    await expect(page.getByRole('region', { name: 'Appens områder' })).toHaveCount(0);
+    await expect(upcoming.getByRole('link')).toHaveCount(0);
+    await expect(homeGoals.getByRole('link')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+    await evidence.screenshot('home-no-planned-training');
+
     const { accessToken } = await (await login).json();
     const headers = { Authorization: `Bearer ${accessToken}` };
     let expectedTraining;
@@ -223,18 +242,25 @@ test('manage personal goals and see the next three weeks on Home', async ({ page
         })
         : await page.request.post('/api/running/plans', { headers, data });
       expect(saved.ok()).toBe(true);
-      const { sessions } = await saved.json();
-      expectedTraining = `/loeb/plan/${sessions[0].id}`;
+      const calendar = await page.request.get(`/api/calendar?from=${today}&to=${dateAfter(6)}`, { headers });
+      expect(calendar.ok()).toBe(true);
+      const { activities } = await calendar.json();
+      expectedTraining = activities.find(activity => activity.state === 0 || activity.state === 1);
     } catch {
       throw new Error('Could not prepare the synthetic training plan for Home.');
     }
+    await page.route('**/api/calendar/next', route => route.fulfill({ status: 503 }), { times: 1 });
     await page.reload();
-    await expect(homeGoals).toContainText('Du har ingen mål med dato de næste 21 dage.');
-    const trainingLink = upcoming.locator(`a[href="${expectedTraining}"]`);
-    await expect(trainingLink).toBeVisible();
-    await expect(trainingLink.locator('strong')).toHaveText(/Rolig tur|Lang tur|Tempotur|Intervaller/);
-    await homeGoals.getByRole('link', { name: 'Se alle mål' }).click();
-    await expect(management).toBeVisible();
+    await expect(upcoming.getByRole('alert')).toBeVisible();
+    await upcoming.getByRole('button', { name: 'Prøv træning igen' }).click();
+    await expect(upcoming.getByRole('alert')).toHaveCount(0);
+    await expect(upcoming.locator('time')).toHaveAttribute('datetime', expectedTraining.date);
+    await expect(upcoming.locator('time')).toContainText(/Mandag|Tirsdag|Onsdag|Torsdag|Fredag|Lørdag|Søndag/);
+    await expect(upcoming.locator('strong')).toHaveText(expectedTraining.type === 0
+      ? /Rolig tur|Lang tur|Tempotur|Intervaller|Måldag/
+      : expectedTraining.title);
+    await expect(upcoming).toContainText(expectedTraining.type === 0 ? 'Løb' : 'Styrketræning');
+    await openGoalsFromProfile();
   });
 
   await evidence.step('Create an upcoming and a later goal and verify the 21-day boundary on Home', async () => {
@@ -242,15 +268,15 @@ test('manage personal goals and see the next three weeks on Home', async ({ page
     await createGoal('Gå en fjeldtur', dateAfter(22), '20 km');
     await page.getByRole('link', { name: 'Tilbage til hjem' }).click();
     await expect(homeGoals).toContainText('Løb 10 km');
-    await expect(homeGoals).toContainText('Åbent');
+    await expect(homeGoals).toContainText('1 åbent mål de næste 21 dage');
     await expect(homeGoals).not.toContainText('Gå en fjeldtur');
-    await expect(upcoming.getByRole('link', { name: /Løb/ }).first()).toBeVisible();
+    await expect(upcoming.locator('time')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
     await evidence.screenshot('home-personal-goals');
   });
 
   await evidence.step('Keep unsaved edits after failure and show saved changes after reload', async () => {
-    await homeGoals.getByRole('link', { name: 'Se alle mål' }).click();
+    await openGoalsFromProfile();
     await goalCard('Løb 10 km').getByRole('button', { name: 'Redigér' }).click();
     const edit = page.getByRole('dialog', { name: 'Redigér mål' });
     await edit.getByLabel('Titel').fill('Løb 10 km sammen med en ven');
@@ -273,11 +299,12 @@ test('manage personal goals and see the next three weeks on Home', async ({ page
     await expect(updated).toContainText('Gennemført');
     await evidence.screenshot('personal-goal-completed');
     await page.getByRole('link', { name: 'Tilbage til hjem' }).click();
-    await expect(homeGoals).toContainText('Gennemført');
+    await expect(homeGoals).toContainText('Du har ingen åbne mål de næste 21 dage.');
+    await expect(homeGoals).not.toContainText('Løb 10 km sammen med en ven');
   });
 
   await evidence.step('Cancel deletion once and then remove both synthetic goals', async () => {
-    await homeGoals.getByRole('link', { name: 'Se alle mål' }).click();
+    await openGoalsFromProfile();
     for (const title of ['Løb 10 km sammen med en ven', 'Gå en fjeldtur']) {
       const card = goalCard(title);
       await card.getByRole('button', { name: 'Slet', exact: true }).click();
@@ -290,6 +317,88 @@ test('manage personal goals and see the next three weeks on Home', async ({ page
     }
     await page.reload();
     await expect(page.getByText('Du har endnu ingen personlige mål.')).toBeVisible();
+  });
+});
+
+test('see weekly workout counts and today’s nutrition on Home', async ({ page, evidence }, testInfo) => {
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
+  const weekday = new Date(today).getUTCDay();
+  const dayOffset = days => new Date(Date.parse(today) + days * 86_400_000).toISOString().slice(0, 10);
+  const monday = dayOffset(-((weekday + 6) % 7));
+  const sunday = dayOffset(-((weekday + 6) % 7) - 1);
+  const week = page.getByRole('region', { name: 'Ugens træning' });
+  const nutrition = page.getByRole('region', { name: 'Dagens kost' });
+  const entry = (type, state, date) => ({ id: randomUUID(), title: 'Syntetisk pas', type, state, date });
+  let nutritionMode = 'populated';
+
+  async function showNutritionAboveMobileNavigation() {
+    const nav = page.getByRole('navigation', { name: 'Hovednavigation' });
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const lowerEdge = (await nav.boundingBox()).y;
+    await expect.poll(async () => {
+      const { y, height } = await nutrition.boundingBox();
+      return y + height;
+    }).toBeLessThanOrEqual(lowerEdge);
+  }
+
+  await page.route(/\/api\/calendar\?/, async route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get('from')).toBe(monday);
+    expect(query.get('to')).toBe(today);
+    await route.fulfill({ json: { activities: [
+      entry(0, 2, monday),
+      entry(0, 2, today),
+      entry(1, 2, today),
+      entry(1, 0, today),
+      entry(1, 1, today),
+      entry(0, 2, sunday),
+    ] } });
+  });
+  await page.route(`**/api/nutrition/days/${today}`, async route => {
+    if (nutritionMode === 'unavailable') {
+      await route.fulfill({ status: 503 });
+      return;
+    }
+
+    await route.fulfill({ json: {
+      date: today,
+      totals: { energyKcal: 850, protein: nutritionMode === 'populated' ? 45.5 : null },
+      target: nutritionMode === 'populated' ? { energyKcal: 2400, protein: 130 } : null,
+      meals: [],
+    } });
+  });
+
+  await evidence.step('Show four cards with completed workouts and nutrition goals', async () => {
+    await page.goto('/login');
+    await submitLogin(page, adminEmail);
+    await expect(week.getByRole('definition')).toHaveText(['2', '1']);
+    await expect(nutrition.getByRole('definition')).toHaveText(['850 af 2400 kcal', '45,5 af 130 g']);
+    for (const name of ['Næste træning', 'Åbne mål']) {
+      const card = page.getByRole('region', { name });
+      await expect(card).toBeVisible();
+      await expect(card.getByRole('status')).toHaveCount(0);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+    if (testInfo.project.name === 'mobile') {
+      await showNutritionAboveMobileNavigation();
+    }
+    await evidence.screenshot('home-four-cards');
+  });
+
+  await evidence.step('Retry nutrition independently and show values when no goal is set', async () => {
+    nutritionMode = 'unavailable';
+    await page.reload();
+    await expect(nutrition.getByRole('alert')).toBeVisible();
+    await expect(week.getByRole('definition')).toHaveText(['2', '1']);
+    nutritionMode = 'no-goals';
+    await nutrition.getByRole('button', { name: 'Prøv kost igen' }).click();
+    await expect(nutrition.getByRole('definition')).toHaveText(['850 kcal', 'Ukendt']);
+    if (testInfo.project.name === 'mobile') {
+      await page.setViewportSize({ width: 360, height: 800 });
+      await showNutritionAboveMobileNavigation();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+      await evidence.screenshot('home-nutrition-360');
+    }
   });
 });
 
@@ -782,13 +891,13 @@ test('strength navigation and browser history', async ({ page, evidence }, testI
   let pageErrors = 0;
   page.on('pageerror', () => pageErrors++);
 
-  await evidence.step('Sign in and open strength from the dashboard', async () => {
+  await evidence.step('Sign in and open strength from the main navigation', async () => {
     await page.goto('/login');
     await expect(page.getByRole('heading', { name: 'Velkommen tilbage' })).toBeVisible();
     await expect(nav).toHaveCount(0);
     await submitLogin(page, adminEmail);
     await expect(home).toBeVisible();
-    await page.getByRole('link', { name: 'Styrketræning', exact: true }).click();
+    await selectTab('Træning');
     await expectStrength(page);
     await expectActiveTab('Træning');
   });
@@ -1694,9 +1803,11 @@ test('view strength progression by exercise and period', async ({ page, evidence
   let total90;
   page.on('pageerror', (error) => errors.push(error.name));
 
-  await evidence.step('Open the dashboard link and compare weight and repetitions', async () => {
+  await evidence.step('Open progression from strength and compare weight and repetitions', async () => {
     await page.goto('/login');
     await submitLogin(page, adminEmail);
+    await page.getByRole('navigation', { name: 'Hovednavigation' })
+      .getByRole('link', { name: 'Træning', exact: true }).click();
     await page.getByRole('link', { name: 'Se styrkeprogression' }).click();
     await expect(page).toHaveURL('/progression');
     await expect(page.getByRole('heading', { name: 'Styrkeprogression' })).toBeVisible();
