@@ -108,7 +108,7 @@ test('compare running progression by period and similar distance', async ({ page
   const dateAgo = days => new Date(Date.parse(today) - days * 86_400_000).toISOString().slice(0, 10);
   const title = page.getByRole('heading', { name: 'Løbeprogression', exact: true });
 
-  await evidence.step('Record synthetic manual runs and open progression from the home page', async () => {
+  await evidence.step('Record synthetic manual runs and open progression from Running', async () => {
     await page.goto('/login');
     const login = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/auth/login');
     await submitLogin(page, adminEmail);
@@ -133,7 +133,10 @@ test('compare running progression by period and similar distance', async ({ page
       expect(saved.ok()).toBe(true);
     }
 
+    await page.getByRole('navigation', { name: 'Hovednavigation' }).getByRole('link', { name: 'Løb', exact: true }).click();
+    await expect(page).toHaveURL('/loeb');
     await page.getByRole('link', { name: 'Se løbeprogression' }).click();
+    await expect(page).toHaveURL('/progression/loeb');
     await expect(title).toBeVisible();
     const tabs = page.getByRole('navigation', { name: 'Progression', exact: true });
     await tabs.getByRole('link', { name: 'Styrke', exact: true }).click();
@@ -171,13 +174,6 @@ test('compare running progression by period and similar distance', async ({ page
     await page.getByRole('button', { name: 'Vis alle distancer' }).click();
     await expect(distance).toHaveValue('');
     await expect(table.locator('tbody tr').first()).toBeVisible();
-  });
-
-  await evidence.step('Open progression from the running module', async () => {
-    await page.goto('/loeb');
-    await page.getByRole('link', { name: 'Se løbeprogression' }).click();
-    await expect(page).toHaveURL('/progression/loeb');
-    await expect(title).toBeVisible();
   });
 });
 
