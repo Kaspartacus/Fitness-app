@@ -90,6 +90,10 @@ public sealed record StrengthExerciseProgressionResponse(string Key, string Name
     public string? CatalogExerciseId { get; init; }
 }
 public sealed record StrengthWorkoutFrequencyWeekResponse(DateOnly From, DateOnly Through, int Workouts);
+public sealed record StrengthYearMeasurementResponse(DateOnly Date, decimal? Weight, int? Repetitions, int? DurationSeconds);
+public sealed record StrengthYearExerciseResponse(string Key, string Name, string? CatalogExerciseId, bool IsTimed,
+    IReadOnlyList<StrengthYearMeasurementResponse> Days);
+public sealed record StrengthYearProgressionResponse(int WorkoutCount, IReadOnlyList<StrengthYearExerciseResponse> Exercises);
 
 public sealed record StrengthMilestonesResponse(decimal TotalVolumeKg, int VolumeGoalKg, DateOnly? VolumeEarnedOn,
     bool HasRecordBaseline, DateOnly? RecordEarnedOn)

@@ -94,6 +94,8 @@ public sealed record RunningWeekBadgeResponse(DateOnly WeekStart, int Planned, i
 public sealed record RunningProgressionPointResponse(
     DateOnly Date, decimal? DistanceKm, int? DurationSeconds, int? AverageHeartRate, int? PaceSecondsPerKm);
 
+public sealed record RunningYearProgressionResponse(int RunCount, decimal DistanceKm);
+
 public sealed record RunningResultResponse(
     Guid Id,
     Guid? SessionId,

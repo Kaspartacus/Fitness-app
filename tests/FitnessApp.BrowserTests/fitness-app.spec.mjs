@@ -103,12 +103,40 @@ async function expectStrength(page) {
   await expect(page.getByText('Mine programmer', { exact: true })).toBeVisible();
 }
 
-test('compare running progression by period and similar distance', async ({ page, evidence }) => {
-  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
-  const dateAgo = days => new Date(Date.parse(today) - days * 86_400_000).toISOString().slice(0, 10);
-  const title = page.getByRole('heading', { name: 'Løbeprogression', exact: true });
+async function expectAnnualOverviewLayout(page, year, summary) {
+  const overview = page.locator('.progression-overview');
+  const tabs = page.getByRole('navigation', { name: 'Progression', exact: true });
+  await expect(year).toBeInViewport({ ratio: 1 });
+  await expect(summary).toBeInViewport({ ratio: 1 });
+  await expect(overview.getByRole('group', { name: 'Vælg år' })).toBeVisible();
+  await expect(overview.getByRole('region')).toBeVisible();
+  await expect(tabs.locator('[aria-current="page"]')).toHaveCount(1);
+  const [tabBox, yearBox, overviewBox, summaryBox] = await Promise.all([
+    tabs.boundingBox(), year.boundingBox(), overview.boundingBox(), summary.boundingBox(),
+  ]);
+  const center = box => box.x + box.width / 2;
+  expect(Math.abs(center(tabBox) - center(overviewBox))).toBeLessThan(2);
+  const stacksRunningOverview = page.viewportSize().width < 672 &&
+    await overview.getByRole('region', { name: 'Årets løb' }).count() === 1;
+  if (stacksRunningOverview) {
+    expect(Math.abs(center(yearBox) - center(overviewBox))).toBeLessThan(2);
+    expect(summaryBox.y).toBeGreaterThanOrEqual(yearBox.y + yearBox.height);
+  } else {
+    expect(summaryBox.x).toBeGreaterThanOrEqual(yearBox.x + yearBox.width);
+    expect(Math.abs(summaryBox.y + summaryBox.height / 2 - (yearBox.y + yearBox.height / 2))).toBeLessThan(2);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+}
 
-  await evidence.step('Record synthetic manual runs and open progression from the home page', async () => {
+test('see annual running progression and keep the year across tabs', async ({ page, evidence }, testInfo) => {
+  const currentYear = Number(new Intl.DateTimeFormat('en', { timeZone: 'Europe/Copenhagen', year: 'numeric' }).format(new Date()));
+  const selectedYear = currentYear - 2;
+  const title = page.getByRole('heading', { name: 'Progression', exact: true });
+  const year = page.getByRole('group', { name: 'Vælg år' });
+  const summary = page.getByRole('region', { name: 'Årets løb' });
+  const tabs = page.getByRole('navigation', { name: 'Progression', exact: true });
+
+  await evidence.step('Open Progression from Settings and select the historical running year', async () => {
     await page.goto('/login');
     const login = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/auth/login');
     await submitLogin(page, adminEmail);
@@ -116,68 +144,62 @@ test('compare running progression by period and similar distance', async ({ page
     const { accessToken } = await (await login).json();
     const headers = { Authorization: `Bearer ${accessToken}` };
     const runs = [
-      [1, 45, 9.5, 3040, 145],
-      [2, 10, 10.1, 3030, null],
-      [3, 5, 10.6, 3300, 148],
+      ['1', `${selectedYear}-12-31`, 9.5],
+      ['2', `${selectedYear}-12-31`, 10.1],
+      ['3', `${selectedYear + 1}-01-01`, 10.6],
     ];
-    for (const [number, age, distanceKm, durationSeconds, averageHeartRate] of runs) {
+    for (const [number, date, distanceKm] of runs) {
       const saved = await page.request.post('/api/running/results/manual', {
         headers, data: {
           completionId: `594a67c7-4660-42bc-b53b-07b14a5f80c${number}`,
-          date: dateAgo(age), distanceKm, durationSeconds, averageHeartRate,
+          date, distanceKm, durationSeconds: 3000,
         },
       }).catch(() => {
-        // A transport error can include the Authorization request header.
-        throw new Error('Could not record a synthetic run for progression.');
+        throw new Error('Could not record a synthetic run for annual progression.');
       });
       expect(saved.ok()).toBe(true);
     }
 
-    await page.getByRole('link', { name: 'Se løbeprogression' }).click();
+    await page.getByRole('link', { name: 'Profil og indstillinger' }).click();
+    await page.getByRole('link', { name: /^Progression/ }).click();
     await expect(title).toBeVisible();
-    const tabs = page.getByRole('navigation', { name: 'Progression', exact: true });
-    await tabs.getByRole('link', { name: 'Styrke', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'Styrkeprogression', exact: true })).toBeVisible();
+    await expect(tabs.getByRole('link', { name: 'Styrke', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(year).toContainText(String(currentYear));
+    await year.getByRole('button', { name: 'Forrige år' }).click();
+    await expect(year).toContainText(String(currentYear - 1));
+    await year.getByRole('button', { name: 'Forrige år' }).click();
+    await expect(year).toContainText(String(selectedYear));
     await tabs.getByRole('link', { name: 'Løb', exact: true }).click();
     await expect(title).toBeVisible();
-  });
-
-  await evidence.step('Compare 10 km efforts and verify the graph omits a missing heart rate', async () => {
-    const distance = page.getByLabel('Sammenlign distance');
-    const period = page.getByLabel('Periode', { exact: true });
-    const summary = page.getByRole('region', { name: 'Periodens løb' });
-    const table = page.getByRole('table', { name: 'Resultater pr. tur' });
-    const chart = heading => page.locator('.strength-progression-chart')
-      .filter({ has: page.getByRole('heading', { name: heading, exact: true }) });
-    await distance.selectOption('10');
+    await expect(tabs.getByRole('link', { name: 'Løb', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(year).toContainText(String(selectedYear));
+    await expect(page).toHaveURL(`/progression/loeb?aar=${selectedYear}`);
+    await expect(summary.getByText('2', { exact: true })).toBeVisible();
     await expect(summary).toContainText('19,6 km');
-    await expect(summary).toContainText('1:41:10');
-    await expect(chart('Tempo').locator('circle')).toHaveCount(2);
-    await expect(chart('Gennemsnitspuls').locator('circle')).toHaveCount(1);
-    await expect(table.locator('tbody tr')).toHaveCount(2);
-    await expect(table.locator('tbody tr').first().getByRole('cell').last()).toHaveText('–');
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
-    await evidence.screenshot('running-progression-charts');
-    await table.scrollIntoViewIfNeeded();
-    await evidence.screenshot('running-progression-results');
-
-    await period.selectOption('30');
-    await expect(summary).toContainText('10,1 km');
-    await expect(table.locator('tbody tr')).toHaveCount(1);
-    await expect(chart('Gennemsnitspuls')).toContainText('Ingen målinger i perioden.');
-
-    await distance.selectOption('65');
-    await expect(page.getByText('Ingen ture matcher distancen i denne periode.')).toBeVisible();
-    await page.getByRole('button', { name: 'Vis alle distancer' }).click();
-    await expect(distance).toHaveValue('');
-    await expect(table.locator('tbody tr').first()).toBeVisible();
+    await expectAnnualOverviewLayout(page, year, summary);
+    await evidence.screenshot('annual-running-summary');
+    if (testInfo.project.name === 'mobile') {
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ ...viewport, width: 360 });
+      await expectAnnualOverviewLayout(page, year, summary);
+      await evidence.screenshot('annual-running-summary-360');
+      await page.setViewportSize(viewport);
+    }
   });
 
-  await evidence.step('Open progression from the running module', async () => {
-    await page.goto('/loeb');
-    await page.getByRole('link', { name: 'Se løbeprogression' }).click();
-    await expect(page).toHaveURL('/progression/loeb');
-    await expect(title).toBeVisible();
+  await evidence.step('Keep the year after switching tabs and handle a year with no runs', async () => {
+    await tabs.getByRole('link', { name: 'Styrke', exact: true }).click();
+    await expect(page).toHaveURL(`/progression?aar=${selectedYear}`);
+    await tabs.getByRole('link', { name: 'Løb', exact: true }).click();
+    await year.getByRole('button', { name: 'Næste år' }).click();
+    await expect(summary.getByText('1', { exact: true })).toBeVisible();
+    await expect(summary).toContainText('10,6 km');
+
+    await page.goto(`/progression/loeb?aar=${currentYear + 1}`);
+    await expect(summary.getByText('0', { exact: true })).toBeVisible();
+    await expect(summary).toContainText('0 km');
+    await expect(page.getByText(`Du har ingen gennemførte løbeture i ${currentYear + 1}.`)).toBeVisible();
+    await evidence.screenshot('annual-running-empty');
   });
 });
 
@@ -1682,117 +1704,183 @@ test('add, replace and remove a private photo for a manual strength exercise', a
   });
 });
 
-test('view strength progression by exercise and period', async ({ page, evidence }, testInfo) => {
+test('view annual strength progression by year and exercise', async ({ page, evidence }, testInfo) => {
+  const currentYear = Number(new Intl.DateTimeFormat('en', { timeZone: 'Europe/Copenhagen', year: 'numeric' }).format(new Date()));
+  const year = page.getByRole('group', { name: 'Vælg år' });
+  const summary = page.getByRole('region', { name: 'Årets styrketræning' });
   const exercise = page.getByLabel('Øvelse', { exact: true });
-  const period = page.getByLabel('Periode', { exact: true });
   const category = page.getByLabel('Kategori', { exact: true });
   const search = page.getByRole('searchbox', { name: 'Søg efter en øvelse' });
-  const frequency = page.getByRole('region', { name: 'Træningshyppighed' });
-  const totals = () => frequency.locator('p strong');
-  const results = page.getByRole('table', { name: 'Resultater pr. dag' });
-  const errors = [];
-  let total90;
-  page.on('pageerror', (error) => errors.push(error.name));
+  const fixtureYear = new Date(Date.now() - 36 * 86_400_000).getUTCFullYear();
 
-  await evidence.step('Open the dashboard link and compare weight and repetitions', async () => {
+  async function pressPointOnPlot(point) {
+    await point.evaluate(element => element.scrollIntoView({ block: 'center' }));
+    const { x, y, width, height } = await point.boundingBox();
+    const center = [x + width / 2, y + height / 2];
+    if (testInfo.project.use.hasTouch) {
+      await page.touchscreen.tap(...center);
+    } else {
+      await page.mouse.click(...center);
+    }
+  }
+
+  await evidence.step('Choose an exercise by category and Danish alias and inspect a weighted point', async () => {
+    const annualResult = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.ok() && url.pathname === '/api/strength/progression/year' &&
+        url.searchParams.get('year') === String(fixtureYear);
+    });
     await page.goto('/login');
     await submitLogin(page, adminEmail);
-    await page.getByRole('link', { name: 'Se styrkeprogression' }).click();
-    await expect(page).toHaveURL('/progression');
-    await expect(page.getByRole('heading', { name: 'Styrkeprogression' })).toBeVisible();
-    await expect(period).toHaveValue('90');
-    await expect(totals()).toHaveText(/^\d+$/);
-    total90 = Number(await totals().textContent());
-    expect(total90).toBeGreaterThanOrEqual(3);
-    await expect(frequency.getByText(/Hvert gemt træningspas tæller én gang/)).toBeVisible();
-    await evidence.screenshot('strength-workout-frequency-summary');
-    const weeks = frequency.getByText('Se træninger pr. uge', { exact: true });
-    await weeks.click();
-    const weeklyTable = frequency.getByRole('table', { name: 'Gennemførte styrketræninger pr. uge' });
-    const counts = (await weeklyTable.getByRole('cell').allTextContents()).map(Number);
-    expect(counts).toContain(0);
-    expect(counts.reduce((total, count) => total + count, 0)).toBe(total90);
-    await evidence.screenshot('strength-workout-frequency-table');
-    await weeks.click();
+    await page.getByRole('link', { name: 'Profil og indstillinger' }).click();
+    await page.getByRole('link', { name: /^Progression/ }).click();
+    await expect(page.getByRole('heading', { name: 'Progression', exact: true })).toBeVisible();
+    await expect(year).toContainText(String(currentYear));
 
+    if (fixtureYear < currentYear) {
+      await year.getByRole('button', { name: 'Forrige år' }).click();
+    }
+    await expect(year).toContainText(String(fixtureYear));
+    const { workoutCount } = await (await annualResult).json();
+    expect(workoutCount).toBeGreaterThan(0);
+    await expect(summary.locator('strong')).toHaveText(String(workoutCount));
+    await expect(summary.getByText('Gennemførte styrkepas', { exact: true })).toBeVisible();
+    await expect(exercise).not.toHaveValue('');
+    const changeExercise = page.getByRole('button', { name: 'Skift øvelse', exact: true });
+    await expect(changeExercise).toHaveAttribute('aria-expanded', 'false');
+    await expect(search).toBeHidden();
+    await expect(page.locator('.strength-progression-plot')).toBeInViewport({ ratio: 1 });
+    await expectAnnualOverviewLayout(page, year, summary);
+    await evidence.screenshot('annual-strength-summary');
+    if (testInfo.project.name === 'mobile') {
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ ...viewport, width: 360 });
+      await expectAnnualOverviewLayout(page, year, summary);
+      await evidence.screenshot('annual-strength-summary-360');
+      await page.setViewportSize(viewport);
+    }
+
+    await changeExercise.click();
+    const hideFilters = page.getByRole('button', { name: 'Skjul filtre', exact: true });
+    await expect(hideFilters).toHaveAttribute('aria-expanded', 'true');
     await category.selectOption({ label: 'Bryst' });
     await expect(exercise.locator('option', { hasText: 'Side Plank' })).toHaveCount(0);
     await exercise.selectOption({ label: 'Bench Press' });
     await expect(exercise).toHaveValue('catalog:bench-press:weight');
-    const weight = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Højeste vægt' }) });
-    await expect(weight.getByText('52,5 kg', { exact: true })).toBeVisible();
     await category.selectOption({ label: 'Alle kategorier' });
     await search.fill('baenkpres');
-    await expect(exercise.locator('option', { hasText: 'Bench Press' }).first()).toBeAttached();
-    await expect(exercise.locator('option', { hasText: 'Side Plank' })).toHaveCount(0);
-    await exercise.selectOption({ label: 'Bench Press' });
-    await expect(exercise).toHaveValue('catalog:bench-press:weight');
-    await expect(weight.getByText('52,5 kg', { exact: true })).toBeVisible();
-    await search.evaluate((input) => input.scrollIntoView({ block: 'center' }));
-    await evidence.screenshot('strength-progression-exercise-picker');
-    await expect(weight.locator('circle')).toHaveCount(3);
-    await expect(page.getByRole('heading', { name: 'Flest gentagelser pr. sæt' })).toBeVisible();
-    await expect(results.getByRole('cell', { name: '32,5', exact: true })).toBeVisible();
-    await expect(results.getByRole('cell', { name: '10', exact: true })).toBeVisible();
-    await expect(page.getByText('2.365 kg', { exact: true })).toBeVisible();
-    await weight.scrollIntoViewIfNeeded();
-    await evidence.screenshot('strength-progression-weight');
+    await expect(exercise.locator('option[value="catalog:bench-press:weight"]')).toHaveCount(1);
+    await hideFilters.click();
+    await expect(search).toBeHidden();
+
+    const graph = page.getByRole('article', { name: 'Bench Press' });
+    const point = graph.getByRole('button', { name: /52,5 kg × 9 gent/ }).first();
+    await expect(graph).toBeVisible();
+    await expect(page.locator('.strength-progression-chart')).toHaveCount(1);
+    const [measurementBox, plotBox] = await Promise.all([
+      graph.locator('[aria-live="polite"]').boundingBox(),
+      graph.locator('.strength-progression-plot svg').boundingBox(),
+    ]);
+    expect(measurementBox.y + measurementBox.height).toBeLessThan(plotBox.y);
+    expect(plotBox.height).toBeGreaterThanOrEqual(145);
+    const axisAlignment = await graph.locator('.strength-progression-plot').evaluate(plot => {
+      const { top, height } = plot.querySelector('svg').getBoundingClientRect();
+      return [...plot.querySelectorAll('.strength-progression-axis span')].map((label, index) => {
+        const labelBox = label.getBoundingClientRect();
+        return Math.abs(labelBox.top + labelBox.height / 2 - (top + height * (8 + 50 * index) / 116));
+      });
+    });
+    expect(Math.max(...axisAlignment)).toBeLessThan(2);
+    if (testInfo.project.use.hasTouch) {
+      await pressPointOnPlot(point);
+    } else {
+      await point.focus();
+      await point.press('Enter');
+    }
+    await expect(point).toHaveAttribute('aria-pressed', 'true');
+    await expect(graph.locator('[aria-live="polite"]')).toContainText('52,5 kg × 9 gent.');
+    await graph.getByText('Se registreringer som tabel').click();
+    const result = graph.getByRole('table').getByRole('row').filter({ hasText: '52,5' }).first();
+    await expect(result.getByRole('cell')).toHaveText(['52,5', '9']);
+    await graph.evaluate(element => element.scrollIntoView({ block: 'center' }));
+    await evidence.screenshot('annual-strength-weight');
   });
 
-  await evidence.step('Switch to a timed exercise and verify mobile layout', async () => {
+  await evidence.step('Show the timed chart and check the narrow mobile layout', async () => {
+    await page.getByRole('button', { name: 'Skift øvelse', exact: true }).click();
     await search.fill('zzzzøvelse');
     await expect(exercise).toBeDisabled();
     await expect(page.getByText('Ingen øvelser matcher dine filtre.')).toBeVisible();
     await search.clear();
     await exercise.selectOption({ label: 'Side Plank' });
-    await expect(page.getByRole('heading', { name: 'Længste varighed' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Højeste vægt' })).toHaveCount(0);
-    await expect(results.getByRole('cell', { name: '1:16', exact: true })).toBeVisible();
-    await expect(results.getByRole('cell', { name: '0:38', exact: true })).toBeVisible();
-    await results.scrollIntoViewIfNeeded();
-    await evidence.screenshot('strength-progression-duration');
+    await page.getByRole('button', { name: 'Skjul filtre', exact: true }).click();
+    const graph = page.getByRole('article', { name: 'Side Plank' });
+    await graph.getByText('Se registreringer som tabel').click();
+    await expect(graph.getByRole('cell', { name: '1:16', exact: true })).toBeVisible();
+    await expect(graph.getByRole('columnheader', { name: 'Varighed (min:sek)' })).toBeVisible();
+    await expect(graph.getByRole('columnheader', { name: 'Vægt (kg)' })).toHaveCount(0);
     if (testInfo.project.use.hasTouch) {
       await page.setViewportSize({ width: 360, height: 844 });
-      await page.evaluate(() => window.scrollTo(0, 0));
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
-      await expect(exercise).toBeVisible();
-      await expect(page.getByRole('link', { name: 'Profil og indstillinger' })).toBeInViewport({ ratio: 1 });
-      await evidence.screenshot('strength-progression-360');
     }
+    await graph.evaluate(element => element.scrollIntoView({ block: 'center' }));
+    await evidence.screenshot('annual-strength-duration');
   });
 
-  await evidence.step('Filter historical results and retry a failed request', async () => {
-    await page.route('**/api/strength/progression/frequency?days=30', (route) =>
-      route.fulfill({ status: 503 }), { times: 1 });
-    const narrow = page.waitForResponse((response) => response.url().endsWith('/api/strength/progression?days=30'));
-    await period.selectOption('30');
-    expect((await narrow).ok()).toBe(true);
-    await expect(frequency.getByRole('alert')).toBeVisible();
-    await frequency.getByRole('button', { name: 'Prøv træningshyppighed igen' }).click();
-    const total30 = total90 - 3;
-    if (total30 > 0) {
-      await expect(totals()).toHaveText(String(total30));
-    } else {
-      await expect(frequency.getByText('Du har ingen gennemførte styrketræninger i perioden.')).toBeVisible();
-    }
-    await expect(period).toBeEnabled();
-    await expect(exercise).toHaveValue('catalog:side-plank:time');
-    await expect(page.getByText('Du har ingen gennemførte registreringer for øvelsen i perioden.')).toBeVisible();
-    await expect(results).toHaveCount(0);
-    await page.getByRole('region', { name: 'Ingen resultater' }).scrollIntoViewIfNeeded();
-    await evidence.screenshot('strength-progression-empty-period');
-
-    await page.route('**/api/strength/progression?days=365', (route) =>
-      route.fulfill({ status: 503 }), { times: 1 });
-    await period.selectOption('365');
-    await expect(page.getByRole('alert')).toContainText('Kunne ikke kontakte serveren');
+  await evidence.step('Retry a failed year and show empty and one-point states', async () => {
+    const emptyYear = currentYear + 1;
+    const url = `**/api/strength/progression/year?year=${emptyYear}`;
+    await page.route(url, route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.goto(`/progression?aar=${emptyYear}`);
+    await expect(page.getByRole('alert')).toBeVisible();
     await page.getByRole('button', { name: 'Prøv igen' }).click();
+    await expect(summary.locator('strong')).toHaveText('0');
+    await expect(page.getByText(`Du har ingen gennemførte styrketræninger i ${emptyYear}.`)).toBeVisible();
     await exercise.selectOption({ label: 'Side Plank' });
-    await expect(results.getByRole('cell', { name: '1:16', exact: true })).toBeVisible();
-    await page.goto('/styrke');
-    await page.getByRole('link', { name: 'Se styrkeprogression' }).click();
-    await expect(page.getByRole('heading', { name: 'Styrkeprogression' })).toBeVisible();
-    expect(errors).toEqual([]);
+    await expect(page.getByText(`Du har ingen registreringer for øvelsen i ${emptyYear}.`)).toBeVisible();
+    await expect(page.locator('.strength-progression-chart')).toHaveCount(0);
+    await evidence.screenshot('annual-strength-empty');
+
+    await page.route(url, route => route.fulfill({ json: { workoutCount: 1, exercises: [
+      { key: 'catalog:side-plank:time', name: 'Side Plank', catalogExerciseId: 'side-plank', isTimed: true,
+        days: [{ date: `${emptyYear}-01-01`, durationSeconds: 28 }] },
+    ] } }), { times: 1 });
+    await page.reload();
+    const graph = page.getByRole('article', { name: 'Side Plank' });
+    await expect(graph.getByRole('group', { name: 'Grafpunkter' }).getByRole('button')).toHaveCount(1);
+    await expect(graph.locator('[aria-live="polite"]')).toContainText('0:28');
+    await expect(graph.getByLabel('Første til seneste')).toHaveCount(0);
+  });
+
+  await evidence.step('Select the correct date when equal-weight points are close together', async () => {
+    const fixture = currentYear + 1;
+    await page.route(`**/api/strength/progression/year?year=${fixture}`, route => route.fulfill({
+      json: { workoutCount: 3, exercises: [
+        { key: 'catalog:bench-press:weight', name: 'Bench Press', catalogExerciseId: 'bench-press', isTimed: false,
+          days: [
+            { date: `${fixture}-01-05`, weight: 45, repetitions: 12 },
+            { date: `${fixture}-01-06`, weight: 45, repetitions: 9 },
+            { date: `${fixture}-05-01`, weight: 52.5, repetitions: 6 },
+          ] },
+      ] },
+    }), { times: 1 });
+    await page.reload();
+    const graph = page.getByRole('article', { name: 'Bench Press' });
+    const detail = graph.locator('[aria-live="polite"]');
+    const first = graph.getByRole('button', { name: /45 kg × 12 gent/ });
+    const second = graph.getByRole('button', { name: /45 kg × 9 gent/ });
+    await expect(graph.getByLabel('Første til seneste').locator('dd'))
+      .toHaveText(['45 kg × 12 gent.', '52,5 kg × 6 gent.']);
+    await expect(detail).toContainText('52,5 kg × 6 gent.');
+    await pressPointOnPlot(first);
+    await expect(first).toHaveAttribute('aria-pressed', 'true');
+    await expect(detail).toContainText('5. januar');
+    await expect(detail).toContainText('45 kg × 12 gent.');
+    await second.focus();
+    await second.press('Enter');
+    await expect(second).toHaveAttribute('aria-pressed', 'true');
+    await expect(detail).toContainText('6. januar');
+    await expect(detail).toContainText('45 kg × 9 gent.');
   });
 });
 

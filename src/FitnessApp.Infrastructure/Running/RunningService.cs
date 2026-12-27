@@ -109,6 +109,18 @@ public sealed class RunningService(FitnessDbContext db, TimeProvider timeProvide
             run.AverageHeartRate, Pace(run.DistanceKm, run.DurationSeconds))).ToArray();
     }
 
+    public async Task<RunningYearProgressionData> GetYearProgressionAsync(string userId, int year,
+        CancellationToken cancellationToken)
+    {
+        var start = new DateOnly(year, 1, 1);
+        var end = start.AddYears(1);
+        var distances = await db.RunningResults.AsNoTracking()
+            .Where(run => run.UserId == userId && run.Date >= start && run.Date < end)
+            .Select(run => run.DistanceKm)
+            .ToArrayAsync(cancellationToken);
+        return new RunningYearProgressionData(distances.Length, distances.Sum() ?? 0m);
+    }
+
     public RunningPlanAssessment? AssessPlan(string userId, RunningPlanInput input)
     {
         var today = Today();

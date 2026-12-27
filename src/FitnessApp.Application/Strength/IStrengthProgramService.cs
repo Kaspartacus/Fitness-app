@@ -56,6 +56,10 @@ public sealed record StrengthExerciseProgressionData(string Key, string Name, bo
     public string? CatalogExerciseId { get; init; }
 }
 public sealed record StrengthWorkoutFrequencyWeekData(DateOnly From, DateOnly Through, int Workouts);
+public sealed record StrengthYearMeasurementData(DateOnly Date, decimal? Weight, int? Repetitions, int? DurationSeconds);
+public sealed record StrengthYearExerciseData(string Key, string Name, string? CatalogExerciseId, bool IsTimed,
+    IReadOnlyList<StrengthYearMeasurementData> Days);
+public sealed record StrengthYearProgressionData(int WorkoutCount, IReadOnlyList<StrengthYearExerciseData> Exercises);
 public sealed record StrengthMilestonesData(decimal TotalVolumeKg, int VolumeGoalKg, DateOnly? VolumeEarnedOn,
     bool HasRecordBaseline, DateOnly? RecordEarnedOn, StrengthStreakData Streak);
 public sealed record StrengthStreakData(int CurrentDays, int LongestDays, int GoalDays, DateOnly? EarnedOn);
@@ -69,6 +73,7 @@ public interface IStrengthProgramService
         CancellationToken cancellationToken);
     Task<IReadOnlyList<StrengthWorkoutFrequencyWeekData>> GetWorkoutFrequencyAsync(string userId, int days,
         CancellationToken cancellationToken);
+    Task<StrengthYearProgressionData> GetYearProgressionAsync(string userId, int year, CancellationToken cancellationToken);
     Task<StrengthMilestonesData> GetMilestonesAsync(string userId, CancellationToken cancellationToken);
     Task<StrengthOverviewData> GetOverviewAsync(string userId, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProgramData>> ListAsync(string userId, CancellationToken cancellationToken);

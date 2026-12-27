@@ -1,6 +1,7 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using FitnessApp.Application.Strength;
+using FitnessApp.Contracts.Progression;
 using FitnessApp.Contracts.Strength;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
@@ -52,6 +53,21 @@ internal static class StrengthProgramEndpoints
             var weeks = await service.GetWorkoutFrequencyAsync(Owner(user), days, ct);
             return Results.Ok(weeks.Select(week => new StrengthWorkoutFrequencyWeekResponse(week.From, week.Through,
                 week.Workouts)).ToArray());
+        });
+        group.MapGet("/progression/year", async (int year, ClaimsPrincipal user, IStrengthProgramService service,
+            CancellationToken ct) =>
+        {
+            if (year is < ProgressionYear.Minimum or > ProgressionYear.Maximum)
+            {
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["year"] = ["Vælg et gyldigt år."] });
+            }
+
+            var summary = await service.GetYearProgressionAsync(Owner(user), year, ct);
+            return Results.Ok(new StrengthYearProgressionResponse(summary.WorkoutCount,
+                summary.Exercises.Select(exercise => new StrengthYearExerciseResponse(exercise.Key, exercise.Name,
+                    exercise.CatalogExerciseId, exercise.IsTimed,
+                    exercise.Days.Select(day => new StrengthYearMeasurementResponse(
+                        day.Date, day.Weight, day.Repetitions, day.DurationSeconds)).ToArray())).ToArray()));
         });
         group.MapGet("/overview", async (ClaimsPrincipal user, IStrengthProgramService service, CancellationToken ct) =>
             Results.Ok(Map(await service.GetOverviewAsync(Owner(user), ct))));

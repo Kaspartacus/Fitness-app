@@ -22,6 +22,35 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
         return GetDailyProgressionAsync(userId, start, now, cancellationToken);
     }
 
+    public async Task<StrengthYearProgressionData> GetYearProgressionAsync(string userId, int year,
+        CancellationToken cancellationToken)
+    {
+        var start = TimeZoneInfo.ConvertTimeToUtc(new DateTime(year, 1, 1), CopenhagenTimeZone);
+        var end = TimeZoneInfo.ConvertTimeToUtc(new DateTime(year + 1, 1, 1), CopenhagenTimeZone);
+        var workouts = db.CompletedWorkouts.AsNoTracking()
+            .Where(workout => workout.UserId == userId && workout.CompletedAt >= start && workout.CompletedAt < end);
+        var workoutCount = await workouts.CountAsync(cancellationToken);
+        var history = await GetExerciseHistoryAsync(workouts, cancellationToken);
+
+        var exercises = history.Select(exercise => new StrengthYearExerciseData(
+            exercise.Key, exercise.Name, exercise.CatalogId, exercise.IsTimed,
+            exercise.Days.Select(day =>
+            {
+                if (exercise.IsTimed)
+                {
+                    return new StrengthYearMeasurementData(day.Key, null, null, day.Max(item => item.DurationSeconds));
+                }
+
+                // Weight and repetitions describe the same completed registration.
+                var heaviest = day.OrderByDescending(item => item.Weight)
+                    .ThenByDescending(item => item.Repetitions)
+                    .First();
+                return new StrengthYearMeasurementData(day.Key, heaviest.Weight, heaviest.Repetitions, null);
+            }).ToArray())).ToArray();
+
+        return new StrengthYearProgressionData(workoutCount, exercises);
+    }
+
     public async Task<StrengthMilestonesData> GetMilestonesAsync(string userId, CancellationToken cancellationToken)
     {
         var now = UtcNow();
@@ -57,17 +86,29 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
     private async Task<IReadOnlyList<StrengthExerciseProgressionData>> GetDailyProgressionAsync(string userId,
         DateTime start, DateTime now, CancellationToken cancellationToken)
     {
-        var measurements = await (from workout in db.CompletedWorkouts.AsNoTracking()
-                                  where workout.UserId == userId && workout.CompletedAt >= start && workout.CompletedAt <= now
+        var workouts = db.CompletedWorkouts.AsNoTracking()
+            .Where(workout => workout.UserId == userId && workout.CompletedAt >= start && workout.CompletedAt <= now);
+        var history = await GetExerciseHistoryAsync(workouts, cancellationToken);
+        return history.Select(exercise => new StrengthExerciseProgressionData(exercise.Key, exercise.Name, exercise.IsTimed,
+            exercise.Days.Select(day => exercise.IsTimed
+                ? new StrengthProgressionDayData(day.Key, null, null, null, day.Max(item => item.DurationSeconds))
+                : new StrengthProgressionDayData(day.Key, day.Max(item => item.Weight),
+                    day.Max(item => item.Repetitions), day.Sum(item => item.Weight * item.Sets * item.Repetitions),
+                    null)).ToArray()) { CatalogExerciseId = exercise.CatalogId }).ToArray();
+    }
+
+    private static async Task<IReadOnlyList<ExerciseHistory>> GetExerciseHistoryAsync(
+        IQueryable<CompletedWorkout> workouts, CancellationToken cancellationToken)
+    {
+        var measurements = await (from workout in workouts
                                   from exercise in workout.Exercises
                                   where exercise.IsCompleted
                                   orderby workout.CompletedAt descending, workout.Id descending, exercise.Position
-                                  select new
-                                  {
+                                  select new HistoryMeasurement(
                                       workout.CompletedAt, workout.WorkoutName, exercise.Name, exercise.Id,
                                       exercise.CatalogExerciseId, exercise.ProgramExerciseId, exercise.DurationSeconds,
-                                      exercise.Weight, exercise.Sets, exercise.Repetitions
-                                  }).ToListAsync(cancellationToken);
+                                      exercise.Weight, exercise.Sets, exercise.Repetitions))
+            .ToListAsync(cancellationToken);
 
         return measurements.GroupBy(item =>
                 HistoryKey.For(item.CatalogExerciseId, item.ProgramExerciseId ?? item.Id, item.DurationSeconds))
@@ -77,21 +118,22 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
                 var key = exercise.Key;
                 var identity = key.CatalogId is { } id ? $"catalog:{id}" : $"manual:{key.ProgramExerciseId:N}";
                 var name = key.CatalogId is null ? $"{latest.Name} · {latest.WorkoutName}" : latest.Name;
-                var history = exercise.GroupBy(item => CopenhagenDate(item.CompletedAt))
+                var days = exercise.GroupBy(item => CopenhagenDate(item.CompletedAt))
                     .OrderBy(day => day.Key)
-                    .Select(day => key.IsTimed
-                        ? new StrengthProgressionDayData(day.Key, null, null, null, day.Max(item => item.DurationSeconds))
-                        : new StrengthProgressionDayData(day.Key, day.Max(item => item.Weight),
-                            day.Max(item => item.Repetitions), day.Sum(item => item.Weight * item.Sets * item.Repetitions),
-                            null))
                     .ToArray();
-                return new StrengthExerciseProgressionData($"{identity}:{(key.IsTimed ? "time" : "weight")}",
-                    name, key.IsTimed, history) { CatalogExerciseId = key.CatalogId };
+                return new ExerciseHistory($"{identity}:{(key.IsTimed ? "time" : "weight")}",
+                    name, key.CatalogId, key.IsTimed, days);
             })
             .OrderBy(exercise => exercise.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(exercise => exercise.Key, StringComparer.Ordinal)
             .ToArray();
     }
+
+    private sealed record HistoryMeasurement(DateTime CompletedAt, string WorkoutName, string Name, Guid Id,
+        string? CatalogExerciseId, Guid? ProgramExerciseId, int? DurationSeconds, decimal Weight, int Sets, int Repetitions);
+
+    private sealed record ExerciseHistory(string Key, string Name, string? CatalogId, bool IsTimed,
+        IReadOnlyList<IGrouping<DateOnly, HistoryMeasurement>> Days);
 
     public async Task<IReadOnlyList<StrengthWorkoutFrequencyWeekData>> GetWorkoutFrequencyAsync(string userId, int days,
         CancellationToken cancellationToken)

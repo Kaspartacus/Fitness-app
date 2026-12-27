@@ -1057,44 +1057,215 @@ a:focus-visible {
 }
 
 .strength-app.strength-progression { width: min(100%, 57rem); }
-.strength-progression .strength-mobile-header { margin-bottom: 1.35rem; }
+.strength-progression .strength-mobile-header { margin-bottom: .95rem; }
 .strength-progression .strength-mobile-header > div:first-child { min-width: 0; }
-.strength-progression .strength-mobile-header h1 { font-size: clamp(1.3rem, 5.8vw, 1.85rem); overflow-wrap: anywhere; }
-.strength-progression .strength-mobile-header p { margin: 0.35rem 0 0; }
-.strength-progression-filters, .strength-progression-charts { display: grid; gap: 0.75rem; margin-bottom: 1rem; }
+.strength-progression .strength-mobile-header h1 {
+    font-size: clamp(1.5rem, 6vw, 2rem);
+    letter-spacing: -.025em;
+    overflow-wrap: anywhere;
+}
+.strength-progression-workspace {
+    padding: clamp(.85rem, 3vw, 1.5rem);
+    border: 1px solid var(--strength-border);
+    border-radius: 1rem;
+    background: linear-gradient(160deg, var(--color-info-subtle), var(--strength-surface) 42%);
+}
+.strength-progression-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .45rem .75rem;
+}
+.strength-progression-toolbar h2 { margin: 0; font-size: clamp(1.2rem, 4vw, 1.65rem); overflow-wrap: anywhere; }
+.strength-progression-toolbar button {
+    min-height: 2.75rem;
+    padding: .45rem .65rem;
+    border-color: transparent;
+    background: var(--strength-raised);
+    color: var(--strength-accent);
+    font-size: .85rem;
+}
+.strength-progression-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .75rem;
+    margin: .85rem 0 0;
+}
+.strength-progression-filters > :first-child { grid-column: 1 / -1; }
 .strength-progression-filters .strength-input-label, .strength-progression-filters select { min-width: 0; }
-.strength-progression-period { max-width: 20rem; margin-bottom: 1rem; }
-.progression-navigation { display: flex; gap: .6rem; margin-bottom: 1rem; }
-.progression-navigation .active { border-color: var(--color-selected-border); background: var(--color-selected-bg); }
+.strength-progression-placeholder {
+    margin: 1rem 0 0;
+    padding: .9rem 0 0;
+    border-top: 1px solid var(--strength-border);
+    color: var(--strength-muted);
+}
+.progression-navigation {
+    display: flex;
+    width: min(100%, 16rem);
+    margin-inline: auto;
+    padding: .2rem;
+    border-radius: .8rem;
+    background: var(--strength-surface);
+}
+.progression-navigation a {
+    display: grid;
+    flex: 1;
+    min-height: 2.75rem;
+    place-items: center;
+    border-radius: .6rem;
+    color: var(--strength-muted);
+    font-weight: 700;
+    text-decoration: none;
+}
+.progression-navigation a[aria-current="page"] {
+    background: var(--color-selected-bg);
+    color: var(--strength-accent);
+}
+.progression-overview {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: .4rem;
+    margin: .9rem 0;
+    padding: .35rem .65rem;
+    border: 1px solid var(--strength-border);
+    border-radius: .9rem;
+    background: var(--strength-surface);
+}
+.progression-overview-running { grid-template-columns: minmax(0, 1fr); justify-items: center; padding-bottom: .65rem; }
+.progression-year {
+    display: flex;
+    align-items: center;
+    gap: .15rem;
+}
+.progression-year strong {
+    min-width: 4ch;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+.progression-year .strength-icon-button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    border-color: transparent;
+    background: transparent;
+    color: var(--strength-accent);
+}
+.progression-year button:hover:not(:disabled) { background: var(--strength-raised); }
+.progression-year button:disabled { opacity: .5; cursor: default; }
+.progression-summary {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: .35rem;
+    width: 100%;
+}
+.progression-overview-running .progression-summary {
+    padding-top: .35rem;
+    border-top: 1px solid var(--strength-border);
+}
+.progression-stat {
+    display: grid;
+    align-content: center;
+    gap: .15rem;
+    min-width: 0;
+    min-height: 2.75rem;
+    padding: .35rem .6rem;
+    color: var(--strength-muted);
+    font-size: .875rem;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+.progression-stat:only-child {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: .5rem;
+    text-align: start;
+}
+.progression-stat + .progression-stat { border-inline-start: 1px solid var(--strength-border); }
+.progression-stat strong { color: var(--strength-text); font-size: 1.15rem; font-variant-numeric: tabular-nums; }
 .running-overview-links { display: flex; flex-wrap: wrap; gap: .55rem; margin-bottom: 1rem; }
-.running-progression-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
-.running-progression-filters select { min-width: 0; width: 100%; }
-.running-progression-summary { margin: 1rem 0; }
-.running-progression-summary .running-summary-stat { overflow-wrap: anywhere; }
-.running-progression-summary .running-summary-stat strong { white-space: normal; }
-.strength-progression-filters { margin-top: 0.65rem; }
 .strength-progression-retry { margin-bottom: 0.75rem; }
-.strength-frequency { margin-bottom: 1.4rem; }
-.strength-frequency-plot { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.55rem; }
-.strength-frequency-axis { display: flex; flex-direction: column; justify-content: space-between; }
-.strength-frequency-axis, .strength-frequency-dates { color: var(--strength-muted); font-size: 0.73rem; }
-.strength-frequency-bars { display: flex; gap: clamp(1px, 0.35vw, 5px); height: 5.5rem; border-bottom: 1px solid var(--strength-border); }
-.strength-frequency-bars > div { display: flex; flex: 1 1 0; min-width: 0; align-items: flex-end; }
-.strength-frequency-bars span { width: 100%; background: var(--color-chart-primary); border-radius: 0.25rem 0.25rem 0 0; }
-.strength-frequency-dates { display: flex; justify-content: space-between; padding: 0.35rem 0 0.65rem 1rem; }
-.strength-frequency summary { padding: 0.45rem 0; color: var(--strength-accent); cursor: pointer; }
-.strength-progression-chart { min-width: 0; }
-.strength-progression-chart p { margin-bottom: 0.8rem; font-size: 0.84rem; }
-.strength-progression-chart p strong, .strength-progression-data p strong { color: var(--strength-text); }
-.strength-progression-plot { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.4rem; }
-.strength-progression-axis { display: flex; flex-direction: column; justify-content: space-between; gap: 0.1rem; }
+.strength-progression-chart {
+    min-width: 0;
+    margin-top: .55rem;
+}
+.strength-progression-chart summary { padding: .45rem 0; color: var(--strength-accent); cursor: pointer; }
+.strength-progression-plot {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: .3rem .45rem;
+}
+.strength-progression-axis { display: grid; }
+.strength-progression-axis span {
+    grid-area: 1 / 1;
+    position: relative;
+    align-self: start;
+    top: 50%;
+    transform: translateY(-50%);
+}
+.strength-progression-axis span:first-child { top: 6.9%; }
+.strength-progression-axis span:last-child { top: 93.1%; }
 .strength-progression-axis, .strength-progression-dates { color: var(--strength-muted); font-size: 0.71rem; }
-.strength-progression-plot svg { display: block; width: 100%; }
-.strength-progression-gridlines { fill: none; stroke: var(--color-input-border); }
-.strength-progression-line { fill: none; stroke: var(--color-chart-primary); stroke-width: 2.6; stroke-linejoin: round; }
-.strength-progression-point { fill: var(--color-chart-primary); }
-.strength-progression-dates { display: flex; justify-content: space-between; padding: 0.25rem 0.45rem 0 3rem; }
+.strength-progression-series { position: relative; }
+.strength-progression-series svg { display: block; width: 100%; height: clamp(9.25rem, 22vw, 15rem); }
+.strength-progression-fill-start { stop-color: var(--color-chart-primary); stop-opacity: .3; }
+.strength-progression-fill-end { stop-color: var(--color-chart-primary); stop-opacity: .02; }
+.strength-progression-gridlines { fill: none; stroke: var(--strength-border); vector-effect: non-scaling-stroke; }
+.strength-progression-line {
+    fill: none;
+    stroke: var(--color-chart-primary);
+    stroke-width: 2.5;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+}
+.strength-progression-point {
+    pointer-events: none;
+    position: absolute;
+    display: grid;
+    width: 2rem;
+    height: 2rem;
+    place-items: center;
+    transform: translate(-50%, -50%);
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    cursor: pointer;
+}
+.strength-progression-point::after { content: ""; width: .45rem; height: .45rem; border-radius: 50%; background: var(--color-chart-primary); }
+.strength-progression-point[aria-pressed="true"]::after { outline: 2px solid var(--color-chart-primary); outline-offset: 3px; }
+.strength-progression-point:focus-visible { z-index: 1; outline: 2px solid var(--color-focus); }
+.strength-progression-dates { grid-column: 2; display: flex; justify-content: space-between; padding-inline: 2.22%; }
 .strength-progression-single-date { margin-inline: auto; }
+.strength-progression-detail {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .2rem .75rem;
+    margin: 0 0 .45rem;
+}
+.strength-progression-detail strong {
+    color: var(--strength-accent);
+    font-size: clamp(1.25rem, 4.5vw, 1.65rem);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.015em;
+}
+.strength-progression-detail time { color: var(--strength-muted); }
+.strength-progression-comparison {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: .9rem 0 .35rem;
+    padding-top: .65rem;
+    border-top: 1px solid var(--strength-border);
+    font-size: .86rem;
+}
+.strength-progression-comparison > div + div { text-align: end; }
+.strength-progression-comparison dt { color: var(--strength-muted); }
+.strength-progression-comparison dd { margin: .15rem 0 0; font-weight: 650; }
 .strength-progression-data { overflow-wrap: anywhere; }
 .strength-progression-data p { margin-bottom: 0.7rem; font-size: 0.84rem; }
 .strength-progression-data table { width: 100%; border-collapse: collapse; font-size: 0.78rem; font-variant-numeric: tabular-nums; }
@@ -1105,8 +1276,13 @@ a:focus-visible {
 .strength-progression-data tbody th { font-weight: 500; }
 
 @media (min-width: 42rem) {
+    .progression-overview { grid-template-columns: auto minmax(0, 1fr); justify-items: start; align-items: center; }
+    .progression-overview-running { padding-bottom: .35rem; }
+    .progression-overview-running .progression-summary { padding-top: 0; border-top: 0; }
+    .progression-summary { justify-self: end; width: auto; }
+    .progression-stat { padding-inline: 1.25rem; }
     .strength-progression-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1.2fr); }
-    .strength-progression-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .strength-progression-filters > :first-child { grid-column: auto; }
 }
 
 .strength-program-grid, .strength-workout-list, .strength-workout-editor, .strength-active-exercises, .strength-schedule-list { display: grid; gap: 0.8rem; }
