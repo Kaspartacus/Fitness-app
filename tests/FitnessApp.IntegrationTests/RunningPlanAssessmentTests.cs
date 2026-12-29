@@ -157,6 +157,55 @@ public sealed class RunningPlanAssessmentTests
     }
 
     [Fact]
+    public async Task NextCalendarActivityFindsARescheduledFarFutureRunAndKeepsItPrivate()
+    {
+        var clock = new FixedClock();
+        using var factory = new AuthWebApplicationFactory(timeProvider: clock);
+        await factory.InitializeDatabaseAsync();
+        var user = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        using var owner = await LoginAsync(factory, user.Email!);
+        using var other = await LoginAsync(factory);
+        using var guest = factory.CreateHttpsClient();
+        const string nextPath = "/api/calendar/next";
+        using var anonymous = await guest.GetAsync(nextPath);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+
+        var planId = Guid.NewGuid();
+        var farDate = clock.Today.AddDays(110);
+        var farRun = new RunningDomain.RunningSession
+        {
+            Id = Guid.NewGuid(), PlanId = planId, Date = farDate, Kind = RunningDomain.RunningSessionKind.LongRun,
+            PlannedDistanceKm = 7m, PaceMinSecondsPerKm = 300, PaceMaxSecondsPerKm = 350
+        };
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+            db.RunningPlans.Add(new RunningDomain.RunningPlan
+            {
+                Id = planId, UserId = user.Id, Version = Guid.NewGuid(), IsActive = true,
+                CreatedAtUtc = clock.GetUtcNow().UtcDateTime, WeeklyFrequency = 2,
+                TargetDate = farDate.AddDays(25), TargetDistanceKm = 10m, ThirtyMinuteDistanceKm = 5m,
+                Level = RunningDomain.RunningLevel.Trained, Sessions = [farRun]
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var movedDate = farDate.AddDays(3);
+        using var moved = await owner.PutAsJsonAsync($"/api/calendar/running/{farRun.Id}/move",
+            new MoveCalendarOccurrenceRequest(farDate, movedDate));
+        Assert.Equal(HttpStatusCode.NoContent, moved.StatusCode);
+        using var response = await owner.GetAsync(nextPath);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var next = (await response.Content.ReadFromJsonAsync<NextCalendarActivityResponse>())?.Activity;
+        Assert.NotNull(next);
+        Assert.Equal(farRun.Id, next.RunningSessionId);
+        Assert.Equal(movedDate, next.Date);
+        Assert.Equal(CalendarActivityType.Running, next.Type);
+        Assert.Null((await other.GetFromJsonAsync<NextCalendarActivityResponse>(nextPath))?.Activity);
+    }
+
+    [Fact]
     public async Task DeletingOnlyTheOwnedCurrentPlanPreservesCompletedResultsAndClearsPlannedCalendarEntries()
     {
         var clock = new FixedClock();
@@ -205,6 +254,10 @@ public sealed class RunningPlanAssessmentTests
         var before = (await owner.GetFromJsonAsync<CalendarRangeResponse>(calendarUrl))!;
         Assert.Contains(before.Activities, activity => activity.RunningSessionId == plannedSession.Id &&
             activity.State == CalendarActivityState.Planned && activity.Date == movedDate);
+        var upcoming = (await owner.GetFromJsonAsync<NextCalendarActivityResponse>("/api/calendar/next"))?.Activity;
+        Assert.NotNull(upcoming);
+        Assert.Equal(plannedSession.Id, upcoming.RunningSessionId);
+        Assert.Equal(movedDate, upcoming.Date);
 
         var responses = await Task.WhenAll(owner.DeleteAsync(deleteUrl), owner.DeleteAsync(deleteUrl));
         foreach (var response in responses)
