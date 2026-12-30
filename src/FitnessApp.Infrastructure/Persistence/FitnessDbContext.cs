@@ -7,6 +7,7 @@ using FitnessApp.Domain.Goals;
 using FitnessApp.Domain.Running;
 using FitnessApp.Domain.Settings;
 using FitnessApp.Domain.Strength;
+using FitnessApp.Infrastructure.Badges;
 using FitnessApp.Infrastructure.Nutrition;
 using FitnessApp.Infrastructure.Notifications;
 
@@ -34,6 +35,8 @@ public sealed class FitnessDbContext(DbContextOptions<FitnessDbContext> options)
     public DbSet<RunningResult> RunningResults => Set<RunningResult>();
     public DbSet<CalendarOccurrenceMove> CalendarOccurrenceMoves => Set<CalendarOccurrenceMove>();
     public DbSet<PersonalGoal> PersonalGoals => Set<PersonalGoal>();
+    public DbSet<BadgeCelebrationReceipt> BadgeCelebrationReceipts => Set<BadgeCelebrationReceipt>();
+    internal DbSet<BadgeRollout> BadgeRollouts => Set<BadgeRollout>();
     public DbSet<FridaFood> FridaFoods => Set<FridaFood>();
     public DbSet<NutritionCustomFood> NutritionCustomFoods => Set<NutritionCustomFood>();
     public DbSet<FridaCatalogueRelease> FridaCatalogueReleases => Set<FridaCatalogueRelease>();
@@ -71,6 +74,13 @@ public sealed class FitnessDbContext(DbContextOptions<FitnessDbContext> options)
             entity.HasIndex(goal => new { goal.UserId, goal.DueDate });
             entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(goal => goal.UserId).OnDelete(DeleteBehavior.Cascade);
         });
+        builder.Entity<BadgeCelebrationReceipt>(entity =>
+        {
+            entity.HasKey(receipt => new { receipt.UserId, receipt.Family, receipt.Level });
+            entity.Property(receipt => receipt.UserId).HasMaxLength(450);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(receipt => receipt.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+        builder.Entity<BadgeRollout>().Property(rollout => rollout.Id).ValueGeneratedNever();
         builder.Entity<DiaryEntry>(entity =>
         {
             entity.HasKey(x => new { x.UserId, x.Date });

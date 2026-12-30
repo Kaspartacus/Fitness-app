@@ -434,6 +434,178 @@ test('see weekly workout counts and today’s nutrition on Home', async ({ page,
   });
 });
 
+test('GAME-02 collects badges and celebrates saved and imported achievements', async ({ page, request, baseURL, evidence }) => {
+  const email = `badge-${randomUUID()}@example.test`;
+  const displayName = 'Badge-testbruger';
+  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
+  const popup = page.getByRole('complementary', { name: 'Badgefejring' });
+  const badgeCard = name => page.getByRole('article', { name });
+  const category = name => page.getByRole('navigation', { name: 'Badgekategorier' }).getByRole('link', { name, exact: true });
+  const claimPath = '/api/badges/celebrations/claim';
+  const acknowledgePath = /\/api\/badges\/celebrations\/([0-9a-f-]+)\/acknowledge$/;
+  const badgeClaim = () => page.waitForResponse(response => response.ok() &&
+    new URL(response.url()).pathname === claimPath);
+  const acknowledged = () => page.waitForResponse(response => response.status() === 204 &&
+    acknowledgePath.test(new URL(response.url()).pathname));
+  let headers;
+
+  await evidence.step('Open the app for the first time with a newly approved badge profile', async () => {
+    const sessionHeaders = { Origin: baseURL, 'X-FitnessApp-Session': '1' };
+    const register = await request.post('/api/registrations', { data: { displayName, email, password, confirmPassword: password } });
+    expect(register.status()).toBe(202);
+    const admin = await request.post('/api/auth/login', { headers: sessionHeaders, data: { email: adminEmail, password } });
+    expect(admin.status()).toBe(200);
+    const { accessToken: adminToken } = await admin.json();
+    const adminHeaders = { Authorization: `Bearer ${adminToken}` };
+    const pending = await request.get('/api/admin/registrations/pending?limit=100', { headers: adminHeaders });
+    expect(pending.status()).toBe(200);
+    const { registrations } = await pending.json();
+    const registration = registrations.find(item => item.email === email);
+    expect(Boolean(registration)).toBe(true);
+    const approved = await request.post(`/api/admin/registrations/${registration.id}/approve`, { headers: adminHeaders });
+    expect(approved.status()).toBe(204);
+
+    await page.goto('/login');
+    const login = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/auth/login');
+    const firstCheck = badgeClaim();
+    await submitLogin(page, email);
+    await expect(page.getByRole('heading', { name: `Hej, ${displayName}` })).toBeVisible();
+    const { accessToken } = await (await login).json();
+    headers = { Authorization: `Bearer ${accessToken}` };
+    expect((await (await firstCheck).json()).awards).toHaveLength(0);
+    await expect(popup).toBeHidden();
+  });
+
+  await evidence.step('Finish a saved goal and dismiss its single celebration', async () => {
+    await page.goto('/maal');
+    await page.getByRole('button', { name: 'Opret mål' }).click();
+    const form = page.getByRole('dialog', { name: 'Opret mål' });
+    await form.getByLabel('Titel').fill('Min syntetiske milepæl');
+    await form.getByLabel('Måldato').fill(date);
+    await form.getByRole('button', { name: 'Gem mål' }).click();
+    await expect(form).toBeHidden();
+    await expect(popup).toBeHidden();
+
+    await page.route(`**${claimPath}`, route => route.fulfill({ status: 503 }), { times: 1 });
+    const failed = page.waitForResponse(response => response.status() === 503 && new URL(response.url()).pathname === claimPath);
+    const saved = acknowledged();
+    await page.getByRole('article').filter({ hasText: 'Min syntetiske milepæl' })
+      .getByRole('button', { name: 'Markér gennemført' }).click();
+    await failed;
+    await expect(popup.getByRole('heading', { name: 'Nyt badge', exact: true })).toBeVisible();
+    await expect(popup.getByRole('listitem')).toHaveCount(1);
+    await expect(popup).toContainText('Målmester');
+    await expect(popup).toContainText('Bronze');
+    await expect(popup).toContainText('Du har gennemført dit første mål.');
+    await saved;
+    await evidence.screenshot('badge-celebration-single');
+    await popup.getByRole('button', { name: 'Luk badgefejring' }).click();
+    await expect(popup).toBeHidden();
+  });
+
+  await evidence.step('Celebrate four badges after closing the training dialog and recover a failed acknowledgement after reload', async () => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('/loeb/registrer');
+    await page.getByLabel('Distance (km)').fill('5,2');
+    await page.getByRole('spinbutton', { name: 'Minutter', exact: true }).fill('30');
+    await expect(popup).toBeHidden();
+    await page.getByRole('button', { name: 'Gem resultat' }).click();
+    const reflection = trainingReflection(page);
+    await expect(reflection).toBeVisible();
+    expect(await page.evaluate(() => window.fitnessBadges.canPresent())).toBe(false);
+    await expect(popup).toBeHidden();
+
+    let originalClaim;
+    let failedAcknowledgements = 0;
+    const failOriginalClaim = async route => {
+      const [, claimId] = acknowledgePath.exec(new URL(route.request().url()).pathname);
+      originalClaim ??= claimId;
+      if (claimId === originalClaim) {
+        failedAcknowledgements++;
+        await route.fulfill({ status: 503 });
+      } else {
+        await route.continue();
+      }
+    };
+    await page.route(acknowledgePath, failOriginalClaim);
+    const saved = acknowledged();
+    await reflection.getByRole('button', { name: 'Spring over' }).click();
+    await expect(reflection).toBeHidden();
+    await expect(popup.getByRole('heading', { name: 'Nye badges' })).toBeVisible();
+    await expect(popup).toHaveCSS('animation-name', 'none');
+    await expect(popup.getByRole('listitem')).toHaveCount(4);
+    await expect(popup).toContainText('Tur for tur');
+    await expect(popup).toContainText('Kilometerjæger');
+    await expect(popup.getByRole('listitem').filter({ hasText: 'Distancemærker' })).toHaveCount(2);
+    await evidence.screenshot('badge-celebration');
+    await expect.poll(() => failedAcknowledgements).toBeGreaterThan(1);
+    await page.reload();
+    const [, recoveredClaim] = acknowledgePath.exec(new URL((await saved).url()).pathname);
+    expect(recoveredClaim).not.toBe(originalClaim);
+    await expect(popup).toBeHidden();
+    await page.unroute(acknowledgePath, failOriginalClaim);
+  });
+
+  async function importRun(distanceKm) {
+    const saved = await request.post('/api/running/results/manual', {
+      headers, data: { completionId: randomUUID(), date, distanceKm, durationSeconds: 2400 },
+    });
+    expect(saved.status()).toBe(201);
+  }
+
+  await evidence.step('Open the collection from Settings and check all four categories and near-goal progress', async () => {
+    for (const distance of [0.6, 0.7, 0.8]) {
+      await importRun(distance);
+    }
+
+    await page.goto('/indstillinger');
+    await page.getByRole('link', { name: /^Badges/ }).click();
+    await expect(page).toHaveURL('/indstillinger/badges');
+    await expect(category('Løb')).toHaveAttribute('aria-current', 'page');
+    const run = badgeCard('Tur for tur');
+    await expect(run).toContainText('4 af 5 ture');
+    await expect(run).toContainText('Tæt på');
+    await expect(run).toContainText('Bronze');
+    await expect(run.locator('.badge-medal')).toHaveAttribute('data-tier', '1');
+    await expect(run.locator('.badge-medal')).toHaveCSS('background-image', /badge-medals\.png/);
+    await expect(badgeCard('Kilometerjæger')).toContainText('7,3 af 25 km');
+    await expect(badgeCard('Egen bedste tid')).toContainText('Låst');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+    await evidence.screenshot('badge-collection');
+
+    await run.getByRole('button', { name: 'Tur for tur' }).click();
+    const detail = page.getByRole('dialog', { name: 'Tur for tur' });
+    await expect(detail.getByRole('listitem')).toHaveCount(6);
+    await expect(detail.getByRole('listitem').filter({ hasText: 'Bronze' })).toContainText('Optjent');
+    await expect(detail.getByRole('listitem').filter({ hasText: 'Sølv' })).toContainText('Låst');
+    await detail.getByRole('button', { name: 'Luk dialog' }).click();
+    await category('Styrke').click();
+    await expect(badgeCard('Pas for pas')).toContainText('0 af 1 styrkepas');
+    await category('Kost').click();
+    await expect(badgeCard('Kostdagbog')).toContainText('0 af 1 registreringsdage');
+    await category('Mål').click();
+    await expect(badgeCard('Målmester')).toContainText('1 af 5 mål');
+  });
+
+  await evidence.step('Collect imported rewards on the next app opening without re-celebrating them after reload', async () => {
+    await importRun(10);
+    await expect(popup).toBeHidden();
+    const saved = acknowledged();
+    await page.goto('/');
+    await expect(popup.getByRole('heading', { name: 'Nye badges' })).toBeVisible();
+    await expect(popup.getByRole('listitem')).toHaveCount(2);
+    await expect(popup.getByRole('listitem').filter({ hasText: 'Tur for tur' })).toContainText('Sølv');
+    await expect(popup.getByRole('listitem').filter({ hasText: 'Distancemærker' })).toContainText('10 km');
+    await saved;
+    await evidence.screenshot('badge-celebration-next-open');
+
+    const checked = badgeClaim();
+    await page.reload();
+    expect((await (await checked).json()).awards).toHaveLength(0);
+    await expect(popup).toBeHidden();
+  });
+});
+
 test('earn a running week badge by completing the planned run', async ({ page, evidence }) => {
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
   const start = Date.parse(today);
@@ -472,11 +644,11 @@ test('earn a running week badge by completing the planned run', async ({ page, e
       throw new Error('Could not prepare the synthetic training and manual result for the running badge.');
     }
 
-    await page.goto('/loeb');
-    await page.getByRole('link', { name: 'Se løbebadges' }).click();
-    await expect(badge).toContainText('Undervejs');
+    await page.goto('/loeb/milepaele');
+    await expect(page).toHaveURL('/indstillinger/badges?kategori=loeb');
+    await expect(badge).toContainText('Låst');
     await expect(badge).toContainText('0 af 1 planlagte ture');
-    await expect(badge.locator('.achievement-emblem--running')).not.toHaveClass(/is-unlocked/);
+    await expect(badge.locator('.badge-medal')).toHaveAttribute('data-tier', '0');
     await evidence.screenshot('running-week-badge-progress');
   });
 
@@ -491,9 +663,7 @@ test('earn a running week badge by completing the planned run', async ({ page, e
     }
     await page.reload();
     await expect(badge).toContainText('Optjent');
-    await expect(badge).toContainText('1 af 1 planlagte ture');
-    await expect(badge.locator('time')).toHaveAttribute('datetime', today);
-    await expect(badge.locator('.achievement-emblem--running')).toHaveClass(/is-unlocked/);
+    await expect(badge.locator('.badge-medal')).toHaveAttribute('data-tier', '1');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
     await evidence.screenshot('running-week-badge-earned');
   });
@@ -506,8 +676,8 @@ test('earn a running week badge by completing the planned run', async ({ page, e
       throw new Error('Could not remove the synthetic running plan.');
     }
     await page.reload();
-    await expect(badge).toContainText('Undervejs');
-    await expect(badge).toContainText('Du har ingen planlagte ture i denne uge.');
+    await expect(badge).toContainText('Låst');
+    await expect(badge).toContainText('Ingen planlagte ture i denne uge');
   });
 });
 
@@ -1012,7 +1182,7 @@ test('strength navigation and browser history', async ({ page, evidence }, testI
 test('earn a nutrition badge by logging food on consecutive days', async ({ page, evidence }) => {
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
   const dateAgo = days => new Date(Date.parse(today) - days * 86_400_000).toISOString().slice(0, 10);
-  const badge = page.getByRole('article', { name: 'Daglig koststreak' });
+  const badge = page.getByRole('article', { name: 'På stribe' });
   const ids = [];
   await page.goto('/login');
   const login = page.waitForResponse(response => response.ok() && new URL(response.url()).pathname === '/api/auth/login');
@@ -1038,20 +1208,20 @@ test('earn a nutrition badge by logging food on consecutive days', async ({ page
     await evidence.step('Open the nutrition badge and see two qualifying days', async () => {
       await logFood(dateAgo(3));
       await logFood(dateAgo(2));
-      await page.goto('/kost');
-      await page.getByRole('link', { name: 'Se kostbadges' }).click();
-      await expect(badge).toContainText('Undervejs');
-      await expect(badge).toContainText('Længste streak er 2 dage');
-      await expect(badge.locator('.achievement-emblem--nutrition')).not.toHaveClass(/is-unlocked/);
+      await page.goto('/kost/milepaele');
+      await expect(page).toHaveURL('/indstillinger/badges?kategori=kost');
+      await expect(badge).toContainText('Låst');
+      await expect(badge).toContainText('2 af 3 kostdage i træk');
+      await expect(badge.locator('.badge-medal')).toHaveAttribute('data-tier', '0');
       await evidence.screenshot('nutrition-streak-progress');
     });
 
     await evidence.step('Complete the three-day streak and verify the badge after reload', async () => {
       await logFood(dateAgo(1));
       await page.reload();
-      await expect(badge).toContainText('Optjent');
-      await expect(badge.locator('time')).toHaveAttribute('datetime', dateAgo(1));
-      await expect(badge.locator('.achievement-emblem--nutrition')).toHaveClass(/is-unlocked/);
+      await expect(badge).toContainText('Bronze');
+      await expect(badge).toContainText('3 af 7 kostdage i træk');
+      await expect(badge.locator('.badge-medal')).toHaveAttribute('data-tier', '1');
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
       await evidence.screenshot('nutrition-streak-earned');
     });
@@ -2015,45 +2185,26 @@ test('view annual strength progression by year and exercise', async ({ page, evi
 });
 
 test('view earned strength badges and retry an interrupted load', async ({ page, evidence }, testInfo) => {
-  await evidence.step('Open the strength badges from strength training and retry the request', async () => {
+  const streak = page.getByRole('article', { name: 'Tre på stribe' });
+
+  await evidence.step('Follow the old strength URL and retry loading the collection', async () => {
     await page.goto('/login');
     await submitLogin(page, adminEmail);
-    await page.getByRole('navigation', { name: 'Hovednavigation' })
-      .getByRole('link', { name: 'Træning', exact: true }).click();
-    await page.route('**/api/strength/milestones', (route) => route.fulfill({ status: 503 }), { times: 1 });
-    await page.getByRole('link', { name: 'Se styrkebadges' }).click();
-    await expect(page).toHaveURL('/styrke/milepaele');
-    await expect(page.getByRole('alert')).toContainText('Kunne ikke kontakte serveren');
+    await expect(page.getByRole('heading', { name: 'Hej, Testadministrator' })).toBeVisible();
+    await page.route('**/api/badges', route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.goto('/styrke/milepaele');
+    await expect(page).toHaveURL('/indstillinger/badges?kategori=styrke');
+    await expect(page.getByRole('alert')).toContainText('Dine badges kunne ikke hentes.');
     await page.getByRole('button', { name: 'Prøv igen' }).click();
   });
 
-  await evidence.step('Check the daily streak and its earned badge', async () => {
-    const streak = page.getByRole('article', { name: 'Daglig styrkestreak' });
-    await expect(streak.getByText('Optjent', { exact: true })).toBeVisible();
-    await expect(streak.locator('.achievement-emblem--streak')).toHaveClass(/is-unlocked/);
-    await expect(streak.locator('dd')).toHaveText([/^[34] dage$/, /^[34] dage$/]);
-    await expect(streak.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}$/);
-    const progress = streak.getByRole('progressbar', { name: 'Fremskridt mod streakbadge' });
-    await expect(progress).toHaveAttribute('max', '3');
-    await expect(progress).toHaveAttribute('value', '3');
-    await expect(streak.getByText('En dag uden træning afslutter serien ved midnat dansk tid.')).toBeVisible();
-    await evidence.screenshot('strength-streak-earned');
-  });
-
-  await evidence.step('Check the other earned badges and their dates', async () => {
-    const record = page.getByRole('article', { name: 'Personlig rekord' });
-    const volume = page.getByRole('article', { name: '1.000 kg løftet' });
-    await expect(record.getByText('Optjent', { exact: true })).toBeVisible();
-    await expect(volume.getByText('Optjent', { exact: true })).toBeVisible();
-    await expect(record.locator('.achievement-emblem--record')).toHaveClass(/is-unlocked/);
-    await expect(volume.locator('.achievement-emblem--volume')).toHaveClass(/is-unlocked/);
-    const earned = [record.locator('time'), volume.locator('time')];
-    for (const date of earned) {
-      await expect(date).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}$/);
-    }
-    const progress = volume.getByRole('progressbar', { name: 'Fremskridt mod løftet vægt' });
-    await expect(progress).toHaveAttribute('max', '1000');
-    await expect(progress).toHaveAttribute('value', '1000');
+  await evidence.step('Check the earned streak, record, and volume on the shared page', async () => {
+    await expect(streak).toContainText('Optjent');
+    await expect(streak.locator('.badge-medal')).toHaveAttribute('data-tier', '1');
+    const record = page.getByRole('article', { name: 'Egen styrkerekord' });
+    const volume = page.getByRole('article', { name: 'Ton for ton' });
+    await expect(record.locator('.badge-medal')).not.toHaveAttribute('data-tier', '0');
+    await expect(volume.locator('.badge-medal')).not.toHaveAttribute('data-tier', '0');
     await record.scrollIntoViewIfNeeded();
     await evidence.screenshot('strength-badges-earned');
 
@@ -2061,26 +2212,21 @@ test('view earned strength badges and retry an interrupted load', async ({ page,
       await page.setViewportSize({ width: 360, height: 844 });
       await page.evaluate(() => window.scrollTo(0, 0));
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
-      await expect(page.getByRole('heading', { name: 'Styrkebadges' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Badges', exact: true })).toBeVisible();
       await evidence.screenshot('strength-streak-360');
       await page.setViewportSize({ width: 390, height: 844 });
     }
-    await page.getByRole('link', { name: 'Tilbage til styrketræning' }).click();
-    await expectStrength(page);
   });
 
   await evidence.step('Show progress for a synthetic profile with two qualifying days', async () => {
-    await page.route('**/api/strength/milestones', (route) => route.fulfill({ json: {
-      totalVolumeKg: 200, volumeGoalKg: 1000, volumeEarnedOn: null,
-      hasRecordBaseline: true, recordEarnedOn: null,
-      streak: { currentDays: 2, longestDays: 2, goalDays: 3, earnedOn: null },
-    } }), { times: 1 });
-    await page.getByRole('link', { name: 'Se styrkebadges' }).click();
-    const streak = page.getByRole('article', { name: 'Daglig styrkestreak' });
-    await expect(streak.getByText('Undervejs', { exact: true })).toBeVisible();
-    await expect(streak.locator('.achievement-emblem--streak')).not.toHaveClass(/is-unlocked/);
-    await expect(streak.getByText('2 af 3 dage i træk', { exact: true })).toBeVisible();
-    await expect(streak.getByRole('progressbar', { name: 'Fremskridt mod streakbadge' })).toHaveAttribute('value', '2');
+    await page.route('**/api/badges', route => route.fulfill({ json: [
+      { family: 9, value: 2, earnedLevels: 0, target: 3, milestones: [3] },
+    ] }), { times: 1 });
+    await page.reload();
+    await expect(streak).toContainText('Låst');
+    await expect(streak.locator('.badge-medal')).toHaveAttribute('data-tier', '0');
+    await expect(streak).toContainText('2 af 3 træningsdage i træk');
+    await expect(streak.getByRole('progressbar')).toHaveAttribute('value', '2');
     await evidence.screenshot('strength-streak-progress');
   });
 });

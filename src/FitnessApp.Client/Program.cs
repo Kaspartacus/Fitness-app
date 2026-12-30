@@ -1,5 +1,6 @@
 using FitnessApp.Client;
 using FitnessApp.Client.Authentication;
+using FitnessApp.Client.Badges;
 using FitnessApp.Client.Calendar;
 using FitnessApp.Client.Nutrition;
 using FitnessApp.Client.Settings;
@@ -22,6 +23,8 @@ builder.Services.AddHttpClient(AuthenticationClient.ClientName, client =>
         client.BaseAddress = new Uri(builder.HostEnvironment.BaseAddress))
     .AddHttpMessageHandler<ApiAuthorizationHandler>();
 builder.Services.AddSingleton<AuthenticationClient>();
+builder.Services.AddSingleton<BadgeActivity>();
+builder.Services.AddScoped<BadgeClient>();
 builder.Services.AddScoped<RegistrationClient>();
 builder.Services.AddScoped<PasswordResetClient>();
 builder.Services.AddScoped<UserAdministrationClient>();

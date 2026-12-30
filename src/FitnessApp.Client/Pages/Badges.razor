@@ -1,0 +1,166 @@
+@page "/indstillinger/badges"
+@attribute [Authorize]
+@implements IDisposable
+@using System.Globalization
+@using FitnessApp.Client.Badges
+@using FitnessApp.Contracts.Badges
+@inject BadgeClient BadgesApi
+@inject NavigationManager Navigation
+
+<PageTitle>Badges</PageTitle>
+
+<main class="strength-app settings-app badge-collection strength-with-bottom-nav" aria-labelledby="badge-collection-title">
+    <header class="strength-back-header settings-main-header">
+        <a class="strength-icon-button" href="/indstillinger" aria-label="Tilbage til indstillinger">←</a>
+        <div class="settings-header-copy">
+            <h1 id="badge-collection-title">Badges</h1>
+            @if (collection is not null)
+            {
+                <p>@collection.Sum(badge => badge.EarnedLevels) optjente mærker og niveauer</p>
+            }
+        </div>
+        <span class="strength-header-spacer"></span>
+    </header>
+
+    <nav class="badge-categories" aria-label="Badgekategorier">
+        @foreach (var category in BadgePresentation.Categories)
+        {
+            <a href="@(Navigation.GetUriWithQueryParameter("kategori", category.Slug))"
+               aria-current="@(category == ActiveCategory ? "page" : null)">@category.Name</a>
+        }
+    </nav>
+
+    @if (loading)
+    {
+        <p class="strength-feedback" role="status">Indlæser dine badges…</p>
+    }
+    else if (collection is null)
+    {
+        <section class="strength-status-card badge-load-error" role="alert">
+            <p>Dine badges kunne ikke hentes.</p>
+            <button type="button" class="strength-secondary-button" @onclick="LoadAsync">Prøv igen</button>
+        </section>
+    }
+    else
+    {
+        <div class="badge-grid">
+            @foreach (var badge in collection.Where(badge => ActiveCategory.Families.Contains(badge.Family)))
+            {
+                var definition = BadgePresentation.Describe(badge.Family);
+                var isNear = IsNear(badge);
+                var id = $"badge-{badge.Family}";
+                <article class="badge-card @(isNear ? "is-near" : null)" aria-labelledby="@id">
+                    <div class="badge-card-header">
+                        <BadgeMedal Slot="definition.Medal" Tier="badge.EarnedLevels" />
+                        <div>
+                            <h2 id="@id"><button type="button" class="badge-open" @onclick="() => selected = badge">@definition.Name</button></h2>
+                            <p class="badge-card-status">@(badge.EarnedLevels == 0 ? "Låst" :
+                                BadgePresentation.Level(badge.Family, badge.EarnedLevels, badge.Milestones[badge.EarnedLevels - 1]))</p>
+                        </div>
+                    </div>
+
+                    @if (isNear)
+                    {
+                        <span class="badge-near-label">Tæt på</span>
+                    }
+
+                    <div class="badge-card-progress">
+                        <p>@ProgressText(badge, definition)</p>
+                        @if (badge.Target is > 0)
+                        {
+                            <progress value="@badge.Value.ToString(CultureInfo.InvariantCulture)"
+                                      max="@badge.Target.Value.ToString(CultureInfo.InvariantCulture)"
+                                      aria-label="@($"Fremgang i {definition.Name}")"></progress>
+                        }
+                    </div>
+                    @if (badge.Milestones.Count > 1)
+                    {
+                        <div class="badge-level-strip" aria-label="@($"{badge.EarnedLevels} af {badge.Milestones.Count} trin optjent")" role="img">
+                            @for (var index = 0; index < badge.Milestones.Count; index++)
+                            {
+                                <span data-tier="@(index < badge.EarnedLevels ? index + 1 : 0)"></span>
+                            }
+                        </div>
+                    }
+                </article>
+            }
+        </div>
+    }
+
+    @if (selected is { } detail)
+    {
+        var definition = BadgePresentation.Describe(detail.Family);
+        <ModalDialog IsOpen="true" Title="@definition.Name" Description="@definition.Explanation" OnDismiss="CloseDetail">
+            <ol class="badge-detail-levels">
+                @for (var index = 0; index < detail.Milestones.Count; index++)
+                {
+                    var level = index + 1;
+                    var reached = level <= detail.EarnedLevels;
+                    var milestone = detail.Milestones[index];
+                    <li>
+                        <BadgeMedal Slot="definition.Medal" Tier="@(reached ? level : 0)" />
+                        <div>
+                            <strong>@BadgePresentation.Level(detail.Family, level, milestone)</strong>
+                            @if (detail.Family != BadgeFamily.DistanceMarks)
+                            {
+                                <span>@BadgePresentation.Milestone(detail.Family, milestone)</span>
+                            }
+                        </div>
+                        <span class="badge-detail-status">@(reached ? "Optjent" : "Låst")</span>
+                    </li>
+                }
+            </ol>
+        </ModalDialog>
+    }
+
+    <StrengthBottomNavigation Active="settings" />
+</main>
+
+@code {
+    [SupplyParameterFromQuery(Name = "kategori")] public string? Category { get; set; }
+
+    private readonly CancellationTokenSource lifetime = new();
+    private BadgeProgressResponse[]? collection;
+    private BadgeProgressResponse? selected;
+    private bool loading;
+    private BadgeCategory ActiveCategory => BadgePresentation.Categories.FirstOrDefault(category => category.Slug == Category)
+        ?? BadgePresentation.Categories[0];
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override void OnParametersSet() => selected = null;
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        try
+        {
+            collection = await BadgesApi.GetCollectionAsync(lifetime.Token);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private void CloseDetail() => selected = null;
+    private static bool IsNear(BadgeProgressResponse badge) => badge.Target is > 0 && badge.Value >= badge.Target.Value * 0.8m;
+
+    private static string ProgressText(BadgeProgressResponse badge, BadgeDescription definition) =>
+        badge.Target switch
+        {
+            null => definition.OneTime ? "Optjent" : "Alle trin optjent",
+            0 => "Ingen planlagte ture i denne uge",
+            _ when badge.Family == BadgeFamily.DistanceMarks => $"{BadgePresentation.Number(badge.Value)} km · Næste: {BadgePresentation.Milestone(badge.Family, badge.Target.Value)}",
+            _ => $"{BadgePresentation.Number(badge.Value)} af {BadgePresentation.Number(badge.Target.Value)} {definition.Unit}"
+        };
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

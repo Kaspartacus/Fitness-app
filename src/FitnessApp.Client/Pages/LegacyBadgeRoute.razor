@@ -1,0 +1,14 @@
+@page "/loeb/milepaele"
+@page "/styrke/milepaele"
+@page "/kost/milepaele"
+@attribute [Authorize]
+@inject NavigationManager Navigation
+
+@code {
+    protected override void OnInitialized()
+    {
+        var path = new Uri(Navigation.Uri).AbsolutePath;
+        var category = path.Split('/')[1];
+        Navigation.NavigateTo($"/indstillinger/badges?kategori={category}", replace: true);
+    }
+}

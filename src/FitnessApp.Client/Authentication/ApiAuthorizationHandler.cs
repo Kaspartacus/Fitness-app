@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using FitnessApp.Client.Badges;
 using Microsoft.AspNetCore.Components;
 
 namespace FitnessApp.Client.Authentication;
@@ -7,7 +8,8 @@ namespace FitnessApp.Client.Authentication;
 public sealed class ApiAuthorizationHandler(
     InMemoryAuthenticationStateProvider authenticationState,
     NavigationManager navigationManager,
-    AuthenticationClient? authenticationClient = null) : DelegatingHandler
+    AuthenticationClient? authenticationClient = null,
+    BadgeActivity? badgeActivity = null) : DelegatingHandler
 {
     protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
@@ -83,6 +85,9 @@ public sealed class ApiAuthorizationHandler(
                 navigationManager.NavigateTo(SafeReturnPath.LoginUrl(navigationManager.Uri), replace: true);
             }
         }
+
+        if (isApplicationApi && response.IsSuccessStatusCode)
+            badgeActivity?.ObserveSuccessfulRequest(request.Method, requestUri!.AbsolutePath);
 
         return response;
     }

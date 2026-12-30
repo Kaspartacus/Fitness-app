@@ -67,27 +67,41 @@ public sealed class StrengthProgramService(FitnessDbContext db, TimeProvider tim
             }
         }
 
-        var recordEarnedOn = history.Select(exercise =>
+        var (current, longest, earnedOn) = ActivityStreak.Calculate(
+            history.SelectMany(exercise => exercise.Days).Select(day => day.Date), CopenhagenDate(now), DailyStreakGoal);
+        var streak = new StrengthStreakData(current, longest, DailyStreakGoal, earnedOn);
+        return new StrengthMilestonesData(volume, VolumeMilestoneKg, volumeEarnedOn, history.Count > 0,
+            FirstRecordDay(history), streak);
+    }
+
+    internal static async Task<bool> HasLegacyRecordAsync(FitnessDbContext db, string userId, DateTime now,
+        DateTime rollout, CancellationToken cancellationToken)
+    {
+        var workouts = db.CompletedWorkouts.AsNoTracking().Where(workout =>
+            workout.UserId == userId && workout.CompletedAt <= now && workout.CompletedAt < rollout);
+        return FirstRecordDay(await GetDailyProgressionAsync(workouts, cancellationToken)) is not null;
+    }
+
+    private static DateOnly? FirstRecordDay(IReadOnlyList<StrengthExerciseProgressionData> history) =>
+        history.Select(exercise =>
         {
             // Day one establishes the baseline. Improving it later earns the badge once.
             var baseline = RecordMeasurement(exercise.Days[0]);
             return exercise.Days.Skip(1).FirstOrDefault(day => RecordMeasurement(day) > baseline)?.Date;
         }).Min();
 
-        var (current, longest, earnedOn) = ActivityStreak.Calculate(
-            history.SelectMany(exercise => exercise.Days).Select(day => day.Date), CopenhagenDate(now), DailyStreakGoal);
-        var streak = new StrengthStreakData(current, longest, DailyStreakGoal, earnedOn);
-        return new StrengthMilestonesData(volume, VolumeMilestoneKg, volumeEarnedOn, history.Count > 0, recordEarnedOn, streak);
-    }
-
     private static decimal RecordMeasurement(StrengthProgressionDayData day) =>
         day.MaxWeight ?? day.MaxDurationSeconds!.Value;
 
-    private async Task<IReadOnlyList<StrengthExerciseProgressionData>> GetDailyProgressionAsync(string userId,
-        DateTime start, DateTime now, CancellationToken cancellationToken)
+    private Task<IReadOnlyList<StrengthExerciseProgressionData>> GetDailyProgressionAsync(string userId,
+        DateTime start, DateTime now, CancellationToken cancellationToken) =>
+        GetDailyProgressionAsync(db.CompletedWorkouts.AsNoTracking()
+            .Where(workout => workout.UserId == userId && workout.CompletedAt >= start && workout.CompletedAt <= now),
+            cancellationToken);
+
+    private static async Task<IReadOnlyList<StrengthExerciseProgressionData>> GetDailyProgressionAsync(
+        IQueryable<CompletedWorkout> workouts, CancellationToken cancellationToken)
     {
-        var workouts = db.CompletedWorkouts.AsNoTracking()
-            .Where(workout => workout.UserId == userId && workout.CompletedAt >= start && workout.CompletedAt <= now);
         var history = await GetExerciseHistoryAsync(workouts, cancellationToken);
         return history.Select(exercise => new StrengthExerciseProgressionData(exercise.Key, exercise.Name, exercise.IsTimed,
             exercise.Days.Select(day => exercise.IsTimed

@@ -55,6 +55,7 @@ public static class DependencyInjection
         services.AddScoped<FitnessApp.Application.Strength.IStrengthProgramService, FitnessApp.Infrastructure.Strength.StrengthProgramService>();
         services.AddScoped<ICalendarService, CalendarService>();
         services.AddScoped<IPersonalGoalService, PersonalGoalService>();
+        services.AddScoped<FitnessApp.Application.Badges.IBadgeService, FitnessApp.Infrastructure.Badges.BadgeService>();
         services.AddScoped<IRunningService, RunningService>();
         services.AddScoped<INutritionService, NutritionService>();
         services.AddScoped<FridaImportService>();
