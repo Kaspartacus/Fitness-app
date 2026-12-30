@@ -1,0 +1,7 @@
+<span aria-hidden="true" class="badge-medal" data-tier="@Tier"
+      style="--badge-col: @(Slot % 4); --badge-row: @(Slot / 4)"></span>
+
+@code {
+    [Parameter] public int Slot { get; set; }
+    [Parameter] public int Tier { get; set; }
+}

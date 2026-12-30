@@ -824,6 +824,45 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                     b.ToTable("StrengthPrograms");
                 });
 
+            modelBuilder.Entity("FitnessApp.Infrastructure.Badges.BadgeCelebrationReceipt", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Family")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Level")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("ClaimExpiresAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("ClaimId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DisplayId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("UserId", "Family", "Level");
+
+                    b.ToTable("BadgeCelebrationReceipts");
+                });
+
+            modelBuilder.Entity("FitnessApp.Infrastructure.Badges.BadgeRollout", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("StartedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("BadgeRollouts");
+                });
+
             modelBuilder.Entity("FitnessApp.Infrastructure.Diary.DiaryEntry", b =>
                 {
                     b.Property<string>("UserId")
@@ -1879,6 +1918,15 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                 });
 
             modelBuilder.Entity("FitnessApp.Domain.Strength.StrengthProgram", b =>
+                {
+                    b.HasOne("FitnessApp.Infrastructure.Persistence.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FitnessApp.Infrastructure.Badges.BadgeCelebrationReceipt", b =>
                 {
                     b.HasOne("FitnessApp.Infrastructure.Persistence.ApplicationUser", null)
                         .WithMany()

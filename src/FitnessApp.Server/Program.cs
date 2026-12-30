@@ -9,6 +9,7 @@ using FitnessApp.Server.Notifications;
 using FitnessApp.Infrastructure.Notifications;
 using FitnessApp.Server.Calendar;
 using FitnessApp.Server.Goals;
+using FitnessApp.Server.Badges;
 using FitnessApp.Server.Running;
 using FitnessApp.Server.Settings;
 using FitnessApp.Server.Strength;
@@ -353,6 +354,7 @@ app.Use(async (context, next) =>
         context.Request.Path.StartsWithSegments("/api/running") ||
         context.Request.Path.StartsWithSegments("/api/calendar") ||
         context.Request.Path.StartsWithSegments("/api/goals") ||
+        context.Request.Path.StartsWithSegments("/api/badges") ||
         context.Request.Path.StartsWithSegments("/api/nutrition") ||
         context.Request.Path.StartsWithSegments("/api/settings") ||
         context.Request.Path.StartsWithSegments("/api/notifications") ||
@@ -383,6 +385,7 @@ app.MapStrengthProgramEndpoints();
 app.MapRunningEndpoints();
 app.MapCalendarEndpoints();
 app.MapPersonalGoalEndpoints();
+app.MapBadgeEndpoints();
 app.MapNutritionEndpoints();
 app.MapSettingsEndpoints();
 app.MapNotificationEndpoints();

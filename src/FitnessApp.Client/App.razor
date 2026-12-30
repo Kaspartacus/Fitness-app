@@ -1,4 +1,5 @@
 @implements IDisposable
+@using FitnessApp.Client.Badges
 @inject FitnessApp.Client.Settings.ThemePreference Theme
 @inject AuthenticationClient Authentication
 @inject NavigationManager Navigation
@@ -47,6 +48,9 @@ else
             <FocusOnNavigate RouteData="@routeData" Selector="h1" />
         </Found>
     </Router>
+    <AuthorizeView>
+        <Authorized><BadgeCelebrations /></Authorized>
+    </AuthorizeView>
 </CascadingAuthenticationState>
 
 }

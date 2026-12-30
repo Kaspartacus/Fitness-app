@@ -1,0 +1,239 @@
+@implements IAsyncDisposable
+@using FitnessApp.Contracts.Badges
+@inject BadgeActivity Activity
+@inject BadgeClient Badges
+@inject IJSRuntime JavaScript
+
+@if (visible is { } celebration)
+{
+    <aside class="badge-celebration" aria-label="Badgefejring">
+        <header class="badge-celebration-header">
+            <div aria-live="polite">
+                <h2>@Heading(celebration)</h2>
+                @if (celebration.Awards.Count > 1)
+                {
+                    <p>@celebration.Awards.Count opnåede mærker og niveauer</p>
+                }
+            </div>
+            <button type="button" class="app-modal-close" @onclick="DismissAsync" aria-label="Luk badgefejring">×</button>
+        </header>
+        <ul class="badge-celebration-list">
+            @foreach (var award in celebration.Awards)
+            {
+                var badge = BadgePresentation.Describe(award.Family);
+                <li>
+                    <BadgeMedal Slot="badge.Medal" Tier="award.Level" />
+                    <div>
+                        <strong>@badge.Name <span>· @BadgePresentation.Level(award.Family, award.Level, award.Milestone)</span></strong>
+                        <p>@BadgePresentation.Reason(award)</p>
+                    </div>
+                </li>
+            }
+        </ul>
+    </aside>
+}
+
+@code {
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly HashSet<Guid> presented = [];
+    private DotNetObjectReference<BadgeCelebrations>? reference;
+    private BadgeCelebrationResponse? visible;
+    private Lease? acknowledgement;
+    private int presenterId;
+    private int claimRetryDelay = 1000;
+    private bool needsCheck = true;
+    private bool awaitingRender;
+    private bool recoveringAcknowledgement;
+    private bool checking;
+    private bool disposed;
+
+    private bool IsSettling => acknowledgement is not null || recoveringAcknowledgement;
+
+    protected override void OnInitialized() => Activity.Saved += OnSaved;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            reference = DotNetObjectReference.Create(this);
+            presenterId = await JavaScript.InvokeAsync<int>("fitnessBadges.start", reference);
+            if (disposed)
+                await JavaScript.InvokeVoidAsync("fitnessBadges.stop", presenterId);
+        }
+
+        if (!disposed && awaitingRender && visible is { } celebration)
+        {
+            var displayIds = DisplayIds(celebration);
+            presented.UnionWith(displayIds);
+            await JavaScript.InvokeVoidAsync("fitnessBadges.rememberPresented", displayIds);
+            awaitingRender = false;
+            if (!disposed)
+                await ScheduleAsync(0);
+        }
+    }
+
+    private void OnSaved()
+    {
+        needsCheck = true;
+        claimRetryDelay = 1000;
+        if (presenterId != 0 && !disposed && visible is null)
+            _ = InvokeAsync(() => ScheduleAsync());
+    }
+
+    [JSInvokable]
+    public async Task CheckAsync(bool refreshHistory, bool canPresent)
+    {
+        if (refreshHistory)
+        {
+            needsCheck = true;
+            claimRetryDelay = 1000;
+        }
+
+        if (disposed || checking || awaitingRender || (!IsSettling && (visible is not null || !needsCheck)))
+            return;
+
+        if (!IsSettling && !canPresent)
+        {
+            await ScheduleAsync();
+            return;
+        }
+
+        checking = true;
+        int? retryDelay = null;
+        try
+        {
+            retryDelay = await SettleOrClaimAsync(lifetime.Token);
+        }
+        catch (OperationCanceledException) when (disposed)
+        {
+        }
+        finally
+        {
+            checking = false;
+            if (!disposed && !awaitingRender && (retryDelay is not null || (visible is null && needsCheck)))
+                await ScheduleAsync(retryDelay ?? 330);
+        }
+    }
+
+    private async Task<int?> SettleOrClaimAsync(CancellationToken cancellationToken)
+    {
+        if (acknowledgement is { } current)
+        {
+            if (current.IsUsable)
+            {
+                var accepted = await Badges.AcknowledgeAsync(current.Id, cancellationToken);
+                if (disposed)
+                    return null;
+
+                if (current.IsUsable)
+                {
+                    if (!accepted)
+                        return 1000;
+
+                    acknowledgement = null;
+                    recoveringAcknowledgement = false;
+                    await JavaScript.InvokeVoidAsync("fitnessBadges.forgetPresented", current.DisplayIds);
+                    return null;
+                }
+            }
+
+            // A late acknowledgement can succeed after another tab has replaced the lease.
+            acknowledgement = null;
+            recoveringAcknowledgement = true;
+        }
+
+        needsCheck = false;
+        var started = TimeProvider.System.GetTimestamp();
+        var result = await Badges.ClaimAsync(cancellationToken);
+        if (disposed)
+            return null;
+
+        if (result is null)
+        {
+            needsCheck = true;
+            var delay = claimRetryDelay;
+            claimRetryDelay = Math.Min(claimRetryDelay * 2, 30_000);
+            return delay;
+        }
+
+        claimRetryDelay = 1000;
+        if (result.RetryAfterSeconds <= 0)
+        {
+            recoveringAcknowledgement = false;
+            return null;
+        }
+
+        var retryDelay = result.RetryAfterSeconds * 1000;
+        if (result.ClaimId is not { } claimId || result.Awards.Count == 0)
+        {
+            needsCheck = true;
+            return retryDelay;
+        }
+
+        var displayIds = DisplayIds(result);
+        var previouslyShown = await JavaScript.InvokeAsync<Guid[]>("fitnessBadges.findPresented", cancellationToken, displayIds);
+        if (disposed)
+            return null;
+
+        presented.UnionWith(previouslyShown);
+        var lease = new Lease(claimId, started, result.RetryAfterSeconds, displayIds);
+        var newAwards = result.Awards.Where(award => !presented.Contains(award.DisplayId)).ToArray();
+        if (newAwards.Length > 0)
+        {
+            if (visible is not null || !await JavaScript.InvokeAsync<bool>("fitnessBadges.canPresent") || !lease.IsUsable)
+            {
+                needsCheck = true;
+                return retryDelay;
+            }
+
+            if (disposed)
+                return null;
+
+            awaitingRender = true;
+            var introduction = result.IntroductionDisplayId is { } introId && !presented.Contains(introId)
+                ? introId : (Guid?)null;
+            visible = result with { Awards = newAwards, IntroductionDisplayId = introduction };
+            acknowledgement = lease;
+            StateHasChanged();
+            return null;
+        }
+
+        acknowledgement = lease;
+        return 0;
+    }
+
+    private async Task DismissAsync()
+    {
+        visible = null;
+        if (needsCheck || IsSettling)
+            await ScheduleAsync();
+    }
+
+    private Task ScheduleAsync(int delayMilliseconds = 330) =>
+        JavaScript.InvokeVoidAsync("fitnessBadges.schedule", presenterId, false, delayMilliseconds, IsSettling).AsTask();
+
+    private sealed record Lease(Guid Id, long Started, int Seconds, Guid[] DisplayIds)
+    {
+        public bool IsUsable => TimeProvider.System.GetElapsedTime(Started).TotalSeconds < Seconds - 1;
+    }
+
+    private static Guid[] DisplayIds(BadgeCelebrationResponse celebration)
+    {
+        var ids = celebration.Awards.Select(award => award.DisplayId);
+        return celebration.IntroductionDisplayId is { } introduction ? [.. ids, introduction] : [.. ids];
+    }
+
+    private static string Heading(BadgeCelebrationResponse celebration) =>
+        celebration.IntroductionDisplayId is not null ? "Din badgesamling er klar" : celebration.Awards.Count == 1 ? "Nyt badge" : "Nye badges";
+
+    public async ValueTask DisposeAsync()
+    {
+        disposed = true;
+        Activity.Saved -= OnSaved;
+        lifetime.Cancel();
+        lifetime.Dispose();
+        if (presenterId != 0)
+            await JavaScript.InvokeVoidAsync("fitnessBadges.stop", presenterId);
+        reference?.Dispose();
+    }
+}
