@@ -1,4 +1,36 @@
+@using FitnessApp.Contracts.Progression
+@using FitnessApp.Client.Running
+@inject NavigationManager Navigation
+
 <nav class="progression-navigation" aria-label="Progression">
-    <NavLink class="strength-outline-button" href="/progression" Match="NavLinkMatch.All">Styrke</NavLink>
-    <NavLink class="strength-outline-button" href="/progression/loeb" Match="NavLinkMatch.All">Løb</NavLink>
+    <a href="@YearUrl("/progression", Year)"
+       aria-current="@(!IsRunning ? "page" : null)">Styrke</a>
+    <a href="@YearUrl("/progression/loeb", Year)"
+       aria-current="@(IsRunning ? "page" : null)">Løb</a>
 </nav>
+
+<div class="progression-overview @(IsRunning ? "progression-overview-running" : null)">
+    <div class="progression-year" role="group" aria-label="Vælg år">
+        <button class="strength-icon-button" type="button" aria-label="Forrige år"
+                disabled="@(Year <= ProgressionYear.Minimum)" @onclick="() => ChangeYear(Year - 1)">‹</button>
+        <strong aria-live="polite">@Year</strong>
+        <button class="strength-icon-button" type="button" aria-label="Næste år"
+                disabled="@(Year >= ProgressionYear.Maximum)" @onclick="() => ChangeYear(Year + 1)">›</button>
+    </div>
+    @ChildContent
+</div>
+
+@code {
+    [Parameter, EditorRequired] public int Year { get; set; }
+    [Parameter] public bool IsRunning { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    public static int ResolveYear(string? value) =>
+        int.TryParse(value, out var year) && year is >= ProgressionYear.Minimum and <= ProgressionYear.Maximum
+            ? year
+            : RunningPresentation.CopenhagenToday.Year;
+
+    private void ChangeYear(int year) => Navigation.NavigateTo(YearUrl(IsRunning ? "/progression/loeb" : "/progression", year));
+
+    private static string YearUrl(string path, int year) => $"{path}?aar={year}";
+}

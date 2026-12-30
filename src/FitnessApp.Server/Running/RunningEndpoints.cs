@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using FitnessApp.Application.Running;
+using FitnessApp.Contracts.Progression;
 using FitnessApp.Contracts.Running;
 using Microsoft.AspNetCore.Mvc;
 
@@ -17,6 +18,7 @@ internal static class RunningEndpoints
         group.MapGet("/overview", GetOverviewAsync);
         group.MapGet("/week-badge", GetWeekBadgeAsync);
         group.MapGet("/progression", GetProgressionAsync);
+        group.MapGet("/progression/year", GetYearProgressionAsync);
         group.MapGet("/plans/{planId:guid}", GetPlanAsync);
         group.MapPost("/plans/assessment", AssessPlan);
         group.MapPost("/plans", CreatePlanAsync);
@@ -57,6 +59,18 @@ internal static class RunningEndpoints
         var points = await service.GetProgressionAsync(Owner(user), days, cancellationToken);
         return Results.Ok(points.Select(point => new RunningProgressionPointResponse(point.Date, point.DistanceKm,
             point.DurationSeconds, point.AverageHeartRate, point.PaceSecondsPerKm)).ToArray());
+    }
+
+    private static async Task<IResult> GetYearProgressionAsync(int year, ClaimsPrincipal user, IRunningService service,
+        CancellationToken cancellationToken)
+    {
+        if (year is < ProgressionYear.Minimum or > ProgressionYear.Maximum)
+        {
+            return Validation("year", "Vælg et gyldigt år.");
+        }
+
+        var summary = await service.GetYearProgressionAsync(Owner(user), year, cancellationToken);
+        return Results.Ok(new RunningYearProgressionResponse(summary.RunCount, summary.DistanceKm));
     }
 
     private static async Task<IResult> GetPlanAsync(

@@ -16,11 +16,8 @@ public sealed class StrengthProgramClient(IHttpClientFactory factory)
     public Task<ProgramClientResult<List<CatalogExerciseResponse>>> GetCatalogAsync() =>
         Send<List<CatalogExerciseResponse>>(HttpMethod.Get, "api/strength/exercises");
 
-    public Task<ProgramClientResult<List<StrengthExerciseProgressionResponse>>> GetProgressionAsync(int days) =>
-        Send<List<StrengthExerciseProgressionResponse>>(HttpMethod.Get, $"api/strength/progression?days={days}");
-
-    public Task<ProgramClientResult<List<StrengthWorkoutFrequencyWeekResponse>>> GetWorkoutFrequencyAsync(int days) =>
-        Send<List<StrengthWorkoutFrequencyWeekResponse>>(HttpMethod.Get, $"api/strength/progression/frequency?days={days}");
+    public Task<ProgramClientResult<StrengthYearProgressionResponse>> GetYearProgressionAsync(int year) =>
+        Send<StrengthYearProgressionResponse>(HttpMethod.Get, $"api/strength/progression/year?year={year}");
     public Task<ProgramClientResult<StrengthMilestonesResponse>> GetMilestonesAsync() =>
         Send<StrengthMilestonesResponse>(HttpMethod.Get, "api/strength/milestones");
 
