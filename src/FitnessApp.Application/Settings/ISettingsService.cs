@@ -20,7 +20,8 @@ public sealed record NotificationPreferencesData(
     bool NutritionProgressEnabled,
     bool DetailedPushPreviews,
     string TimeZoneId,
-    bool DiaryRemindersEnabled = false);
+    bool DiaryRemindersEnabled = false,
+    bool PersonalGoalRemindersEnabled = false);
 
 public sealed record GarminMockConnectionData(
     bool IsConnected,
@@ -52,7 +53,8 @@ public sealed record UpdateNotificationPreferencesInput(
     bool NutritionProgressEnabled,
     bool DetailedPushPreviews,
     string TimeZoneId,
-    bool? DiaryRemindersEnabled = null);
+    bool? DiaryRemindersEnabled = null,
+    bool? PersonalGoalRemindersEnabled = null);
 
 public enum SettingsSaveStatus
 {

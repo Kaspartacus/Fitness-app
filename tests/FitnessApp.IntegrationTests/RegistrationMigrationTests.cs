@@ -46,6 +46,49 @@ public sealed class RegistrationMigrationTests
     private const string PersonalGoalsMigration = "20261208064032_AddPersonalGoals";
     private const string DiaryTrainingReflectionsMigration = "20261211194904_AddDiaryTrainingReflections";
     private const string CompletedStrengthExerciseSubstitutionMigration = "20261212195459_AddCompletedStrengthExerciseSubstitution";
+    private const string PersonalGoalRemindersMigration = "20270101125553_AddPersonalGoalReminders";
+
+    [Fact]
+    public async Task GoalReminderMigrationPreservesDatedGoalsAndDefaultsToOptOut()
+    {
+        var databasePath = NewDatabasePath();
+        try
+        {
+            const string owner = "synthetic-goal-owner";
+            var datedId = Guid.NewGuid();
+            var datedVersion = Guid.NewGuid();
+            var date = new DateOnly(2026, 12, 20);
+            await using var db = CreateContext(databasePath);
+            await db.GetService<IMigrator>().MigrateAsync(CompletedStrengthExerciseSubstitutionMigration);
+            db.Users.Add(new ApplicationUser { Id = owner, UserName = "synthetic-goal@example.test" });
+            db.PersonalGoals.Add(new PersonalGoal { Id = datedId, UserId = owner, Title = "Syntetisk mål", DueDate = date, Version = datedVersion });
+            await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO UserSettings (UserId, IsGarminDemoConnected, DetailedPushPreviews, DiaryRemindersEnabled)
+                VALUES ({owner}, 0, 0, 0)
+                """);
+            db.ChangeTracker.Clear();
+
+            await db.Database.MigrateAsync();
+            var saved = await db.PersonalGoals.SingleAsync();
+            Assert.Equal(datedId, saved.Id);
+            Assert.Equal(datedVersion, saved.Version);
+            Assert.Equal(date, saved.DueDate);
+            Assert.False((await db.UserSettings.SingleAsync()).PersonalGoalRemindersEnabled);
+
+            db.PersonalGoals.Add(new PersonalGoal { Id = Guid.NewGuid(), UserId = owner, Title = "Udateret", Version = Guid.NewGuid() });
+            await db.SaveChangesAsync();
+            var failure = await Assert.ThrowsAsync<SqliteException>(
+                () => db.GetService<IMigrator>().MigrateAsync(CompletedStrengthExerciseSubstitutionMigration));
+            Assert.Contains("NoUndatedPersonalGoals", failure.Message);
+            Assert.Contains(PersonalGoalRemindersMigration, await db.Database.GetAppliedMigrationsAsync());
+            Assert.Single(await db.PersonalGoals.Where(goal => goal.DueDate == null).ToListAsync());
+        }
+        finally
+        {
+            DeleteDatabase(databasePath);
+        }
+    }
 
     [Fact]
     public async Task GoalProfileMigrationKeepsAnExistingPlanAndResult()
@@ -216,7 +259,7 @@ public sealed class RegistrationMigrationTests
                     NutritionRecipeCreationReceiptsMigration, ScheduledNotificationsMigration, PersistentSessionsMigration, ThemePreferenceMigration, PrivateDiaryMigration,
                     StrengthExerciseCatalogMigration, ExpandStrengthExerciseCatalogMigration, StrengthExercisePhotosMigration,
                     CompletedStrengthExerciseNoteMigration, RunningPlanGoalProfileMigration, RunningPlanWeekPreferencesMigration,
-                    PersonalGoalsMigration, DiaryTrainingReflectionsMigration, CompletedStrengthExerciseSubstitutionMigration],
+                    PersonalGoalsMigration, DiaryTrainingReflectionsMigration, CompletedStrengthExerciseSubstitutionMigration, PersonalGoalRemindersMigration],
                 await dbContext.Database.GetAppliedMigrationsAsync());
             var columns = await ReadUserColumnsAsync(databasePath);
             Assert.Contains("RegisteredAt", columns);

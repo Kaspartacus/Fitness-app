@@ -48,6 +48,7 @@
         }
         else
         {
+            <NotificationVisit Path="@CalendarHref" />
             <div class="calendar-week-grid" @ref="calendarGrid" aria-label="@WeekLabel">
                 @foreach (var calendarDate in WeekDates)
                 {

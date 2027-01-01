@@ -10,7 +10,7 @@ internal sealed class PersonalGoalService(FitnessDbContext db, TimeProvider time
 {
     public async Task<IReadOnlyList<GoalData>> ListAsync(string owner, CancellationToken cancellationToken) =>
         await db.PersonalGoals.AsNoTracking().Where(goal => goal.UserId == owner)
-            .OrderBy(goal => goal.DueDate).ThenBy(goal => goal.Id)
+            .OrderBy(goal => goal.DueDate == null).ThenBy(goal => goal.DueDate).ThenBy(goal => goal.Id)
             .Select(goal => new GoalData(goal.Id, goal.Title, goal.DueDate, goal.Target, goal.CompletedAtUtc, goal.Version))
             .ToListAsync(cancellationToken);
 
@@ -175,7 +175,7 @@ internal sealed class PersonalGoalService(FitnessDbContext db, TimeProvider time
             return GoalStatus.InvalidTitle;
         }
 
-        if (input.DueDate == default)
+        if (input.DueDate == DateOnly.MinValue)
         {
             return GoalStatus.InvalidDate;
         }

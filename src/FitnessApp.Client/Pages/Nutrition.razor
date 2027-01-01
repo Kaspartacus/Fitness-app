@@ -48,6 +48,7 @@
     }
     else if (day is not null)
     {
+        <NotificationVisit Path="@(FormattableString.Invariant($"/kost?dato={SelectedDate:yyyy-MM-dd}"))" />
         <section class="nutrition-summary" aria-label="Dagens ernæring">
             <div class="nutrition-ring @(ProgressPercent(day.Totals.EnergyKcal, day.Target?.EnergyKcal) is null ? "is-unavailable" : null)" style="@ProgressStyle(day.Totals.EnergyKcal, day.Target?.EnergyKcal)"><strong>@Number(day.Totals.EnergyKcal)</strong><span>af @Number(day.Target?.EnergyKcal) kcal</span><small>@Number(RemainingCalories) kcal tilbage</small></div>
             <a class="nutrition-target-link" href="/indstillinger/ernaeringsmaal">@(day.Target is null ? "Sæt ernæringsmål" : "Redigér ernæringsmål")</a>
@@ -62,7 +63,7 @@
         {
             var open = openSlot == meal.Slot;
             <section class="nutrition-meal @(open ? "is-open" : null)">
-                <button class="nutrition-meal-toggle" type="button" @onclick="() => Toggle(meal.Slot)" aria-expanded="@open">
+                <button class="nutrition-meal-toggle" type="button" @onclick="() => Toggle(meal.Slot)" aria-expanded="@(open ? "true" : "false")">
                     <span><strong>@meal.Name</strong><small>@NutrientAmount(MealEnergy(meal), "kcal")</small></span><span aria-hidden="true">@(open ? "⌃" : "›")</span>
                 </button>
                 @if (open)

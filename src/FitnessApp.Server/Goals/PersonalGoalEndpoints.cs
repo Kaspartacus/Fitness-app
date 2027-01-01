@@ -45,7 +45,7 @@ internal static class PersonalGoalEndpoints
         GoalStatus.InvalidId => Validation("id", "Målet kunne ikke oprettes. Prøv igen."),
         GoalStatus.InvalidVersion => Validation("version", "Hent listen igen, før du ændrer målet."),
         GoalStatus.InvalidTitle => Validation("title", "Skriv en titel på højst 100 tegn."),
-        GoalStatus.InvalidDate => Validation("dueDate", "Vælg en måldato."),
+        GoalStatus.InvalidDate => Validation("dueDate", "Vælg en gyldig måldato."),
         GoalStatus.InvalidTarget => Validation("target", "Måltallet må højst være 80 tegn."),
         _ => Results.StatusCode(StatusCodes.Status500InternalServerError)
     };

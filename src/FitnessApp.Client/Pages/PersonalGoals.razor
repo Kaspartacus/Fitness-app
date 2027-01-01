@@ -27,6 +27,18 @@
     }
     else
     {
+        @if (RequestedGoal is null)
+        {
+            <NotificationVisit Path="/maal" />
+        }
+        else if (TargetGoalId is { } target && goals.Any(goal => goal.Id == target))
+        {
+            <NotificationVisit Path="@($"/maal?maal={target}")" />
+        }
+        else
+        {
+            <p role="status">Målet er ikke længere tilgængeligt. <a href="/maal">Se alle mål</a></p>
+        }
         <div class="personal-goals-toolbar">
             <button type="button" class="strength-primary-button" disabled="@saving" @onclick="NewGoal">Opret mål</button>
             @if (needsRefresh)
@@ -53,9 +65,11 @@
         else
         {
             <div class="personal-goals-list">
-                @foreach (var goal in goals.OrderBy(goal => goal.CompletedAtUtc.HasValue).ThenBy(goal => goal.DueDate).ThenBy(goal => goal.Title))
+                @foreach (var goal in goals.OrderByDescending(goal => goal.Id == TargetGoalId).ThenBy(goal => goal.CompletedAtUtc.HasValue)
+                    .ThenBy(goal => goal.DueDate == null).ThenBy(goal => goal.DueDate).ThenBy(goal => goal.Title))
                 {
-                    <article @key="goal.Id" class="strength-editor-card personal-goal-card">
+                    <article @key="goal.Id" @ref="goalCards[goal.Id]" tabindex="-1" aria-label="@goal.Title"
+                             class="strength-editor-card personal-goal-card">
                         <GoalSummary Goal="goal" Today="today" />
                         <div class="personal-goal-actions">
                             @if (!goal.CompletedAtUtc.HasValue)
@@ -81,8 +95,8 @@
                 <input id="personal-goal-title-input" class="strength-input" @bind="form.Title" @bind:event="oninput"
                        maxlength="100" required disabled="@saving" placeholder="Fx Løb 10 km" />
 
-                <label class="strength-input-label" for="personal-goal-date-input">Måldato</label>
-                <input type="date" id="personal-goal-date-input" class="strength-input" @bind="form.DueDate" required disabled="@saving" />
+                <label class="strength-input-label" for="personal-goal-date-input">Måldato (valgfri)</label>
+                <input type="date" id="personal-goal-date-input" class="strength-input" @bind="form.DueDate" disabled="@saving" />
 
                 <label class="strength-input-label" for="personal-goal-target-input">Måltal (valgfrit)</label>
                 <input id="personal-goal-target-input" class="strength-input" @bind="form.Target" @bind:event="oninput"
@@ -116,6 +130,10 @@
 </main>
 
 @code {
+    [SupplyParameterFromQuery(Name = "maal")] public string? RequestedGoal { get; set; }
+    private Guid? TargetGoalId => Guid.TryParseExact(RequestedGoal, "D", out var id) ? id : null;
+    private readonly Dictionary<Guid, ElementReference> goalCards = [];
+    private Guid? focusedGoal;
     private readonly DateOnly today = RunningPresentation.CopenhagenToday;
     private List<PersonalGoalResponse> goals = [];
     private GoalDraft? draft;
@@ -129,6 +147,17 @@
     private bool needsRefresh;
 
     protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (TargetGoalId is null) focusedGoal = null;
+        if (!loading && loadError is null && TargetGoalId is { } target && target != focusedGoal &&
+            goals.Any(goal => goal.Id == target) && goalCards.TryGetValue(target, out var card))
+        {
+            focusedGoal = target;
+            await card.FocusAsync();
+        }
+    }
 
     private async Task LoadAsync()
     {
@@ -185,17 +214,17 @@
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(form.Title) || form.DueDate is not { } dueDate)
+        if (string.IsNullOrWhiteSpace(form.Title))
         {
-            dialogError = "Skriv en titel og vælg en måldato.";
+            dialogError = "Skriv en titel.";
             return;
         }
 
         saving = true;
         dialogError = null;
         var result = form.Version is { } version
-            ? await Goals.UpdateAsync(form.Id, new UpdatePersonalGoalRequest(version, form.Title, dueDate, form.Target))
-            : await Goals.CreateAsync(new CreatePersonalGoalRequest(form.Id, form.Title, dueDate, form.Target));
+            ? await Goals.UpdateAsync(form.Id, new UpdatePersonalGoalRequest(version, form.Title, form.DueDate, form.Target))
+            : await Goals.CreateAsync(new CreatePersonalGoalRequest(form.Id, form.Title, form.DueDate, form.Target));
         saving = false;
         if (result.Value is { } goal)
         {
@@ -246,6 +275,7 @@
         if (result.Error is null)
         {
             goals.RemoveAll(item => item.Id == goal.Id);
+            goalCards.Remove(goal.Id);
             feedback = "Målet er slettet.";
             pageError = null;
             CloseDelete();

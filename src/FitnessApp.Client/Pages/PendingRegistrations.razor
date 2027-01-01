@@ -24,6 +24,11 @@
         <p class="notice notice-success" role="status">@statusMessage</p>
     }
 
+    @if (!isLoading && errorMessage is null)
+    {
+        <NotificationVisit Path="/administration/registreringer" />
+    }
+
     @if (isLoading && registrations.Count == 0)
     {
         <section class="state-panel compact-state">

@@ -22,7 +22,8 @@ public sealed class NotificationScheduler(FitnessDbContext db, ICalendarService 
         {
             var settings = await db.UserSettings.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == owner, ct) ?? new UserSettings { UserId = owner };
             foreach (var due in NotificationSchedule.Due(clock.GetUtcNow(), settings.TimeZoneId))
-                await CreateAsync(owner, due, ct);
+                if (due.Slot != NotificationSchedule.PersonalGoalSlot || settings.PersonalGoalRemindersEnabled)
+                    await CreateAsync(owner, due, ct);
         }
         if (options.Value.Configured) await DeliverAsync(ct);
     }
@@ -32,29 +33,76 @@ public sealed class NotificationScheduler(FitnessDbContext db, ICalendarService 
         // SQLite serializes the decision, cursor advancement, inbox row and device outbox in one transaction.
         // A primary key also guards the occurrence if two server workers overlap.
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        if (await db.NotificationOccurrences.AnyAsync(x => x.UserId == owner && x.Date == due.Date && x.Slot == due.Slot, ct)) return;
+        var recorded = await db.NotificationOccurrences.AnyAsync(x => x.UserId == owner && x.Date == due.Date && x.Slot == due.Slot, ct);
+        if (recorded && due.Slot != NotificationSchedule.PersonalGoalSlot) return;
         if (!await db.Users.AnyAsync(x => x.Id == owner && x.ApprovalStatus == AccountApprovalStatus.Approved, ct)) return;
         var now = clock.GetUtcNow().UtcDateTime;
         if (now < due.ScheduledAtUtc || now - due.ScheduledAtUtc > NotificationSchedule.LatenessWindow) return;
         var settings = await db.UserSettings.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == owner, ct) ?? new UserSettings { UserId = owner };
-        var previous = await db.InAppNotifications.Where(x => x.UserId == owner && x.LocalDate == due.Date && x.Kind == InAppNotificationKind.NutritionProgress)
-            .Select(x => (long?)x.FoodSequence).MaxAsync(ct) ?? 0;
-        var candidate = await CandidateAsync(owner, settings, due.Date, due.Slot, previous, ct);
-        db.NotificationOccurrences.Add(new() { UserId = owner, Date = due.Date, Slot = due.Slot, ScheduledAtUtc = due.ScheduledAtUtc });
-        if (candidate is not null)
+        if (!recorded)
+            db.NotificationOccurrences.Add(new() { UserId = owner, Date = due.Date, Slot = due.Slot, ScheduledAtUtc = due.ScheduledAtUtc });
+        if (due.Slot == NotificationSchedule.PersonalGoalSlot)
         {
-            var notification = new InAppNotification { Id = Guid.NewGuid(), UserId = owner,
-                SourceKey = $"scheduled:{due.Date:yyyy-MM-dd}:{due.Slot}", Kind = candidate.Kind,
-                Title = candidate.Title, Message = candidate.Message, TargetPath = candidate.Path,
-                CreatedAtUtc = now, ScheduledAtUtc = due.ScheduledAtUtc, LocalDate = due.Date, ScheduleSlot = due.Slot,
-                FoodSequence = candidate.Sequence, PreviousFoodSequence = previous };
-            db.InAppNotifications.Add(notification);
-            var devices = await ActiveDevices(owner).Select(x => x.Id).ToListAsync(ct);
-            foreach (var device in devices) db.NotificationDeliveries.Add(new() { NotificationId = notification.Id, SubscriptionId = device, NextAttemptAtUtc = now });
+            if (settings.PersonalGoalRemindersEnabled)
+                await CreatePersonalGoalRemindersAsync(owner, due, now, ct);
+        }
+        else
+        {
+            var previous = await db.InAppNotifications.Where(x => x.UserId == owner && x.LocalDate == due.Date && x.Kind == InAppNotificationKind.NutritionProgress)
+                .Select(x => (long?)x.FoodSequence).MaxAsync(ct) ?? 0;
+            var candidate = await CandidateAsync(owner, settings, due.Date, due.Slot, previous, ct);
+            if (candidate is not null)
+                await QueueAsync([new InAppNotification { Id = Guid.NewGuid(), UserId = owner,
+                    SourceKey = $"scheduled:{due.Date:yyyy-MM-dd}:{due.Slot}", Kind = candidate.Kind,
+                    Title = candidate.Title, Message = candidate.Message, TargetPath = candidate.Path,
+                    CreatedAtUtc = now, ScheduledAtUtc = due.ScheduledAtUtc, LocalDate = due.Date, ScheduleSlot = due.Slot,
+                    FoodSequence = candidate.Sequence, PreviousFoodSequence = previous }], owner, now, ct);
         }
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         db.ChangeTracker.Clear();
+    }
+
+    private async Task CreatePersonalGoalRemindersAsync(string owner, ScheduledNotification due, DateTime now, CancellationToken ct)
+    {
+        var lastEligibleDay = DateOnly.FromDayNumber(Math.Min(due.Date.DayNumber + 3, DateOnly.MaxValue.DayNumber));
+        var weekly = due.Date.DayOfWeek == DayOfWeek.Monday;
+        var goals = await db.PersonalGoals.AsNoTracking()
+            .Where(x => x.UserId == owner && x.CompletedAtUtc == null &&
+                ((weekly && x.DueDate == null) || (x.DueDate >= due.Date && x.DueDate <= lastEligibleDay)))
+            .Select(x => new { x.Id, x.Title, x.DueDate }).ToListAsync(ct);
+        var existing = (await db.InAppNotifications.Where(x => x.UserId == owner &&
+                x.Kind == InAppNotificationKind.PersonalGoalReminder && x.LocalDate == due.Date)
+            .Select(x => x.SourceKey).ToListAsync(ct)).ToHashSet();
+        var notifications = new List<InAppNotification>();
+        foreach (var goal in goals)
+        {
+            // A date edit inside the same window cannot produce a second reminder for the same goal and day.
+            var source = FormattableString.Invariant($"goal:{goal.Id:N}:{due.Date:yyyy-MM-dd}");
+            if (!NotificationSchedule.IsPersonalGoalDue(due.Date, goal.DueDate) || existing.Contains(source)) continue;
+            notifications.Add(new()
+            {
+                Id = Guid.NewGuid(), UserId = owner, SourceKey = source, Kind = InAppNotificationKind.PersonalGoalReminder,
+                Title = "Husk dit mål", Message = goal.DueDate is { } deadline
+                    ? $"“{goal.Title}” · Måldato {deadline.ToString("d. MMMM yyyy", CultureInfo.GetCultureInfo("da-DK"))}"
+                    : $"“{goal.Title}” · Ingen måldato",
+                TargetPath = NotificationTarget.GoalPath(goal.Id), CreatedAtUtc = now, ScheduledAtUtc = due.ScheduledAtUtc,
+                LocalDate = due.Date, ScheduleSlot = due.Slot, PersonalGoalDueDate = goal.DueDate
+            });
+        }
+        await QueueAsync(notifications, owner, now, ct);
+    }
+
+    private async Task QueueAsync(IReadOnlyCollection<InAppNotification> notifications, string owner, DateTime now, CancellationToken ct)
+    {
+        if (notifications.Count == 0) return;
+        var devices = await ActiveDevices(owner).Select(x => x.Id).ToListAsync(ct);
+        foreach (var notification in notifications)
+        {
+            db.InAppNotifications.Add(notification);
+            foreach (var device in devices)
+                db.NotificationDeliveries.Add(new() { NotificationId = notification.Id, SubscriptionId = device, NextAttemptAtUtc = now });
+        }
     }
 
     private IQueryable<WebPushSubscription> ActiveDevices(string owner) => db.WebPushSubscriptions.Where(x => x.UserId == owner &&
@@ -144,7 +192,11 @@ public sealed class NotificationScheduler(FitnessDbContext db, ICalendarService 
             { await FinishAsync(delivery, ct); continue; }
             var settings = await db.UserSettings.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == n.UserId, ct) ?? new UserSettings();
             var shortBody = n.Message;
-            if (n.Kind != InAppNotificationKind.PushTest)
+            if (n.Kind == InAppNotificationKind.PersonalGoalReminder)
+            {
+                if (!await CanDeliverPersonalGoalAsync(n, settings, ct)) { await FinishAsync(delivery, ct); continue; }
+            }
+            else if (n.Kind != InAppNotificationKind.PushTest)
             {
                 if (n.LocalDate is not { } date || n.ScheduleSlot is not { } slot) { await FinishAsync(delivery, ct); continue; }
                 var candidate = await CandidateAsync(n.UserId, settings, date, slot, n.PreviousFoodSequence, ct);
@@ -154,9 +206,10 @@ public sealed class NotificationScheduler(FitnessDbContext db, ICalendarService 
                 shortBody = candidate.ShortMessage;
                 await db.SaveChangesAsync(ct);
             }
+            var detailed = settings.DetailedPushPreviews && n.Kind != InAppNotificationKind.PersonalGoalReminder;
             var payload = JsonSerializer.Serialize(new { id = n.Id, binding = device.Binding,
-                title = settings.DetailedPushPreviews ? n.Title : "FitnessApp",
-                body = settings.DetailedPushPreviews ? shortBody : "Du har en ny besked i FitnessApp.",
+                title = detailed ? n.Title : "FitnessApp",
+                body = detailed ? shortBody : "Du har en ny besked i FitnessApp.",
                 path = $"/notifikationer/{n.Id}" });
             var ttl = Math.Max(1, (int)(scheduled.Add(NotificationSchedule.LatenessWindow) - clock.GetUtcNow().UtcDateTime).TotalSeconds);
             var result = await sender.SendAsync(device, payload, n.Id.ToString("N"), ttl, ct);
@@ -166,6 +219,17 @@ public sealed class NotificationScheduler(FitnessDbContext db, ICalendarService 
             db.ChangeTracker.Clear();
         }
     }
+
+    private Task<bool> CanDeliverPersonalGoalAsync(InAppNotification notice, UserSettings settings, CancellationToken ct)
+    {
+        if (!settings.PersonalGoalRemindersEnabled || notice.LocalDate is not { } date ||
+            !NotificationSchedule.IsPersonalGoalDue(date, notice.PersonalGoalDueDate) ||
+            NotificationTarget.Parse(notice.TargetPath) is not { Section: NotificationSection.Goals } target)
+            return Task.FromResult(false);
+        return db.PersonalGoals.AnyAsync(x => x.UserId == notice.UserId && x.Id == target.Id &&
+            x.CompletedAtUtc == null && x.DueDate == notice.PersonalGoalDueDate, ct);
+    }
+
     private Task FinishAsync(NotificationDelivery d, CancellationToken ct) => db.NotificationDeliveries.Where(x => x.NotificationId == d.NotificationId && x.SubscriptionId == d.SubscriptionId)
         .ExecuteUpdateAsync(s => s.SetProperty(x => x.Finished, true), ct);
     private static string Clip(string value, int length) => value.Length > length ? value[..length] + "…" : value;

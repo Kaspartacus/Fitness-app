@@ -1870,6 +1870,7 @@ a:focus-visible {
 .settings-switch:has(input:disabled) { opacity: .55; cursor: default; }
 .settings-notification-explainer { margin: 0 0 1rem !important; border: 1px solid var(--color-highlight-border); border-radius: .8rem; padding: .8rem; background: var(--color-info-subtle); color: var(--color-info-text) !important; font-size: .8rem; }
 .settings-notification-list { display: grid; gap: .65rem; }
+.settings-notification-filters { display: flex; flex-wrap: wrap; gap: .5rem; }
 .settings-notification-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .75rem; border: 1px solid var(--strength-border); border-radius: .85rem; padding: .9rem; background: var(--strength-surface); color: var(--strength-text); text-decoration: none; }
 .settings-notification-card:hover { border-color: var(--color-info-border); background: var(--color-row-hover); }
 .settings-notification-card.is-unread { border-color: var(--color-info-border); background: var(--color-info-gradient); }
