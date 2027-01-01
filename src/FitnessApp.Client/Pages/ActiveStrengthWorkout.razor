@@ -24,6 +24,7 @@
     else if (error is not null) { <section class="strength-status-card" role="alert"><p>@error</p><button class="strength-secondary-button" @onclick="LoadAsync">Prøv igen</button></section> }
     else if (workout is not null && !reflectionOpen)
     {
+        <NotificationVisit Path="@NotificationPath" />
         <section class="strength-active-progress" aria-label="Træningsfremskridt"><div><strong>@completedCount af @logs.Count øvelser færdige</strong><span>@Progress%</span></div><div class="strength-progress-track"><span style="width: @Progress%"></span></div></section>
         <div class="strength-active-exercises">
             @foreach (var log in logs)
@@ -163,6 +164,9 @@
     private string BackUrl => CalendarRoute.BackPath(RequestedMonth, RequestedDate, $"/styrke/{ProgramId}");
     private DateOnly? ScheduledOccurrenceDate => DateOnly.TryParseExact(RequestedOccurrenceDate, "yyyy-MM-dd",
         CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : null;
+    private string NotificationPath => $"/styrke/{ProgramId}/træninger/{WorkoutId}/aktiv" +
+        (ScheduledOccurrenceDate is { } date ? FormattableString.Invariant($"?planlagt={date:yyyy-MM-dd}") : "");
+    private int loadVersion;
 
     private int completedCount => logs.Count(log => log.IsCompleted);
     private int Progress => logs.Count == 0 ? 0 : completedCount * 100 / logs.Count;
@@ -177,11 +181,13 @@
 
     private async Task LoadAsync()
     {
+        var version = ++loadVersion;
         CloseComment();
         CloseExerciseSwap();
         reflectionOpen = false;
         loading = true; error = null; saveError = null;
         var result = await Programs.GetWorkoutAsync(ProgramId, WorkoutId);
+        if (version != loadVersion) return;
         loading = false; workout = result.Value; error = result.Error;
         logs = workout?.Exercises.Select(exercise => new WorkoutLog(exercise)).ToList() ?? [];
         if (workout is not null)

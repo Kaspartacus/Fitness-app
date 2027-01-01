@@ -19,6 +19,10 @@
         @if (error is not null) { <p class="strength-field-error" role="alert">@error</p><button class="strength-secondary-button" @onclick="LoadAsync" disabled="@busy">Prøv igen</button> }
         @if (preferences is { } p)
         {
+            @if (!loading && error is null)
+            {
+                <NotificationVisit Path="/indstillinger/notifikationer" />
+            }
             <p>Vælg beskeder til indbakken og telefonen. Klokken øverst åbner indbakken. Tidspunkterne følger din tidszone; levering kan blive forsinket af telefonen.</p>
             <section class="settings-section" aria-label="Notifikationskategorier">
                 <div class="settings-toggle-list">
@@ -88,7 +92,8 @@
         ("strength", "Styrketræning", "Dagens planlagte styrketræning kl. 07.00.", p.StrengthNotificationsEnabled),
         ("meal", "Måltidspåmindelser", "Morgenmad kl. 10.00, frokost kl. 14.00 og aftensmad kl. 19.30, hvis måltidet er tomt.", p.MealRemindersEnabled),
         ("progress", "Kostoversigt", "Kl. 10.00, 14.00 og 19.30, når måltidet er registreret, og der er tilføjet ny mad siden sidste oversigt.", p.NutritionProgressEnabled),
-        ("diary", "Dagbog", "Kl. 20.00, hvis du endnu ikke har gemt tekst i dagens dagbog.", p.DiaryRemindersEnabled) ];
+        ("diary", "Dagbog", "Kl. 20.00, hvis du endnu ikke har gemt tekst i dagens dagbog.", p.DiaryRemindersEnabled),
+        ("goal", "Personlige mål", "Kl. 09.00 tre dage før og på måldatoen. Mål uden dato får en påmindelse om mandagen.", p.PersonalGoalRemindersEnabled) ];
     private Task SaveToggleAsync(string key, ChangeEventArgs args)
     {
         if (preferences is null) return Task.CompletedTask;
@@ -97,6 +102,7 @@
             "run" => preferences with { RunningNotificationsEnabled = enabled }, "strength" => preferences with { StrengthNotificationsEnabled = enabled },
             "meal" => preferences with { MealRemindersEnabled = enabled }, "progress" => preferences with { NutritionProgressEnabled = enabled },
             "diary" => preferences with { DiaryRemindersEnabled = enabled },
+            "goal" => preferences with { PersonalGoalRemindersEnabled = enabled },
             _ => preferences with { DetailedPushPreviews = enabled } };
         return SaveAsync(next);
     }
@@ -107,7 +113,8 @@
         if (busy) return;
         busy = true; actionError = null; message = null;
         var result = await SettingsApi.UpdateNotificationPreferencesAsync(new(next.RunningNotificationsEnabled, next.StrengthNotificationsEnabled,
-            next.MealRemindersEnabled, next.NutritionProgressEnabled, next.DetailedPushPreviews, next.TimeZoneId, next.DiaryRemindersEnabled));
+            next.MealRemindersEnabled, next.NutritionProgressEnabled, next.DetailedPushPreviews, next.TimeZoneId, next.DiaryRemindersEnabled,
+            next.PersonalGoalRemindersEnabled));
         if (result.Succeeded && result.Value is { } saved)
         {
             preferences = saved; timeZone = saved.TimeZoneId; message = "Indstillingerne er gemt.";

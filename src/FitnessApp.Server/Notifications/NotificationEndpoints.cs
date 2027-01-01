@@ -12,10 +12,10 @@ internal static class NotificationEndpoints
     public static IEndpointRouteBuilder MapNotificationEndpoints(this IEndpointRouteBuilder routes)
     {
         var group = routes.MapGroup("/api/notifications").RequireAuthorization().RequireRateLimiting("notifications");
-        group.MapGet("", async (int? page, ClaimsPrincipal user, INotificationService service, CancellationToken ct) =>
+        group.MapGet("", async (int? page, bool? unreadOnly, ClaimsPrincipal user, INotificationService service, CancellationToken ct) =>
         {
             if (page is < 0 or > 100000) return Results.BadRequest();
-            var data = await service.GetInboxAsync(Owner(user), user.IsInRole(AuthenticationConstants.AdminRole), page ?? 0, ct);
+            var data = await service.GetInboxAsync(Owner(user), user.IsInRole(AuthenticationConstants.AdminRole), page ?? 0, unreadOnly == true, ct);
             return Results.Ok(new NotificationPageResponse(data.Items.Select(n => new InAppNotificationResponse(n.Id, n.Kind, n.Title, n.Message, n.TargetPath, n.CreatedAt, n.ReadAt)).ToArray(), data.HasMore, data.UnreadCount));
         });
         group.MapGet("/unread", async (ClaimsPrincipal user, INotificationService service, CancellationToken ct) =>
@@ -30,6 +30,11 @@ internal static class NotificationEndpoints
         {
             var result = await service.DestinationAsync(Owner(user), user.IsInRole(AuthenticationConstants.AdminRole), id, ct);
             return Results.Ok(new NotificationDestinationResponse(result.TargetPath, result.Unavailable));
+        });
+        group.MapPost("/visit", async (VisitNotificationPageRequest request, ClaimsPrincipal user, INotificationService service, CancellationToken ct) =>
+        {
+            var count = await service.VisitAsync(Owner(user), user.IsInRole(AuthenticationConstants.AdminRole), request.Path, request.DiaryDate, ct);
+            return count is { } unread ? Results.Ok(new NotificationCountResponse(unread)) : Results.BadRequest();
         });
         group.MapGet("/device", async (string? binding, string? installationId, ClaimsPrincipal user, INotificationService service, CancellationToken ct) =>
         {

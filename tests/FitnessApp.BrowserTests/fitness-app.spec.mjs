@@ -61,6 +61,123 @@ function trainingReflection(page) {
   return page.getByRole('dialog', { name: 'Hvordan gik træningen?' });
 }
 
+test('NOTIF-01 opens private destinations and acknowledges only pages and goals visited', async ({ page, evidence }, testInfo) => {
+  const email = `notif01-${testInfo.project.name}@example.test`;
+  const bell = page.getByRole('button', { name: /^Notifikationer(?:, \d+ ulæste)?$/ });
+  const inbox = page.getByRole('dialog', { name: 'Notifikationer' });
+  const link = name => inbox.getByRole('link', { name });
+  const card = name => page.getByRole('article', { name, exact: true });
+  const todayNotice = 'Husk din kost i dag';
+  const mealNotice = 'Husk din morgenmad';
+  const targetGoal = 'Løb fem kilometer';
+  const otherGoal = 'Øv balance';
+  let pushPath;
+
+  await evidence.step('Opening the bell leaves all five notices unread', async () => {
+    await page.goto('/login');
+    await submitLogin(page, email);
+    await expect(bell).toHaveAccessibleName('Notifikationer, 5 ulæste');
+    await bell.click();
+    await expect(inbox.getByRole('button', { name: 'Ulæste' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(link(/Husk din kost i dag/)).toBeVisible();
+    await expect(link(/Løb fem kilometer/)).toContainText('Måldato');
+    await expect(link(/Øv balance/)).toContainText('Ingen måldato');
+    await expect(bell).toHaveAccessibleName('Notifikationer, 5 ulæste');
+    await evidence.screenshot('notif01-unread-inbox');
+    await inbox.getByRole('button', { name: 'Luk dialog' }).click();
+  });
+
+  await evidence.step('A failed nutrition load leaves reminders unread until normal navigation successfully shows the page', async () => {
+    await page.route('**/api/nutrition/days/*', route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+    await page.getByRole('navigation', { name: 'Hovednavigation' }).getByRole('link', { name: 'Kost', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Kost', exact: true })).toBeVisible();
+    const retry = page.getByRole('button', { name: 'Prøv igen', exact: true });
+    await expect(retry).toBeVisible();
+    await expect(bell).toHaveAccessibleName('Notifikationer, 5 ulæste');
+    await retry.click();
+    await expect(page.getByRole('region', { name: 'Dagens ernæring' })).toBeVisible();
+    await expect(bell).toHaveAccessibleName('Notifikationer, 4 ulæste');
+    await bell.click();
+    await expect(link(new RegExp(mealNotice))).toBeVisible();
+    await expect(link(new RegExp(todayNotice))).toHaveCount(0);
+    await inbox.getByRole('button', { name: 'Historik' }).click();
+    await expect(link(new RegExp(todayNotice))).toContainText('Læst');
+    await inbox.getByRole('button', { name: 'Ulæste' }).click();
+    await expect(link(new RegExp(mealNotice))).toBeVisible();
+  });
+
+  await evidence.step('The inbox meal opens its date and meal and updates the badge on arrival', async () => {
+    await link(new RegExp(mealNotice)).click();
+    await expect(page).toHaveURL(/\/kost\?dato=\d{4}-\d{2}-\d{2}&maaltid=Breakfast$/);
+    await expect(page.getByRole('button', { name: /^Morgenmad/ })).toHaveAttribute('aria-expanded', 'true');
+    await expect(bell).toHaveAccessibleName('Notifikationer, 3 ulæste');
+    await evidence.screenshot('notif01-direct-nutrition-and-badge');
+  });
+
+  await evidence.step('The goal link focuses its own card and preserves the other goal reminder', async () => {
+    await bell.click();
+    const targetLink = link(new RegExp(targetGoal));
+    await expect(targetLink).toBeVisible();
+    pushPath = await targetLink.getAttribute('href');
+    await targetLink.click();
+    await expect(page).toHaveURL(/\/maal\?maal=[a-f0-9-]{36}$/);
+    await expect(card(targetGoal)).toBeFocused();
+    await expect(card(targetGoal).locator('time')).toBeVisible();
+    await expect(bell).toHaveAccessibleName('Notifikationer, 2 ulæste');
+    await evidence.screenshot('notif01-exact-goal-and-badge');
+  });
+
+  await evidence.step('A deleted goal notice falls out of the unread inbox after its fallback is shown', async () => {
+    await expect(card(otherGoal)).toContainText('Ingen måldato');
+    const completed = page.waitForResponse(response => response.request().method() === 'PUT' &&
+      /^\/api\/goals\/[a-f0-9-]{36}\/complete$/.test(new URL(response.url()).pathname));
+    await card(otherGoal).getByRole('button', { name: 'Markér gennemført' }).click();
+    expect((await completed).status()).toBe(200);
+    await expect(card(otherGoal)).toContainText('Gennemført');
+    await card(otherGoal).getByRole('button', { name: 'Slet', exact: true }).click();
+    await page.getByRole('alertdialog', { name: 'Slet mål?' }).getByRole('button', { name: 'Slet mål', exact: true }).click();
+    await expect(card(otherGoal)).toHaveCount(0);
+    await bell.click();
+    await expect(link(new RegExp(targetGoal))).toHaveCount(0);
+    const acknowledgement = page.waitForResponse(response => response.ok() && response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api/notifications/read');
+    await link(new RegExp(otherGoal)).click();
+    await expect(page.getByText('Beskeden eller dens indhold er ikke længere tilgængeligt.')).toBeVisible();
+    expect(await (await acknowledgement).json()).toEqual({ unreadCount: 1 });
+    const overview = page.getByRole('link', { name: 'Åbn oversigten' });
+    await expect(overview).toHaveAttribute('href', '/maal');
+    await overview.click();
+    await expect(bell).toHaveAccessibleName('Notifikationer, 1 ulæste');
+    await bell.click();
+    await expect(link(/Se din kalender/)).toBeVisible();
+    await expect(link(new RegExp(otherGoal))).toHaveCount(0);
+    await evidence.screenshot('notif01-unread-after-deleted-goal');
+  });
+
+  await evidence.step('The Web Push route returns through login to the same exact goal', async () => {
+    await page.context().clearCookies();
+    await page.goto(pushPath);
+    await expect(page).toHaveURL(/\/login\?returnUrl=/);
+    await submitLogin(page, email);
+    await expect(page).toHaveURL(/\/maal\?maal=[a-f0-9-]{36}$/);
+    await expect(card(targetGoal)).toBeFocused();
+    await expect(bell).toHaveAccessibleName('Notifikationer, 1 ulæste');
+    await evidence.screenshot('notif01-push-route-after-login');
+  });
+
+  await evidence.step('Personal goal reminders can be opted into and persist on reload', async () => {
+    await page.goto('/indstillinger/notifikationer');
+    const optIn = page.getByRole('checkbox', { name: /^Personlige mål/ });
+    await expect(optIn).toBeVisible();
+    await expect(optIn).not.toBeChecked();
+    await optIn.press('Space');
+    await expect(page.getByText('Indstillingerne er gemt.')).toBeVisible();
+    await page.reload();
+    await expect(optIn).toBeChecked();
+    await evidence.screenshot('notif01-goal-reminder-preference');
+  });
+});
+
 async function openDiaryEditor(page, code, evidence) {
   const stateResponse = page.waitForResponse(response => response.ok() &&
     new URL(response.url()).pathname === '/api/diary/state');

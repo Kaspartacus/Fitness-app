@@ -128,6 +128,10 @@ internal sealed class SettingsService(
         {
             settings.DiaryRemindersEnabled = input.DiaryRemindersEnabled.Value;
         }
+        if (input.PersonalGoalRemindersEnabled is { } goalReminders)
+        {
+            settings.PersonalGoalRemindersEnabled = goalReminders;
+        }
         settings.TimeZoneId = input.TimeZoneId;
         await db.SaveChangesAsync(cancellationToken);
 
@@ -234,7 +238,7 @@ internal sealed class SettingsService(
     private static NotificationPreferencesData MapPreferences(UserSettings settings) => new(
         settings.RunningNotificationsEnabled, settings.StrengthNotificationsEnabled,
         settings.MealRemindersEnabled, settings.NutritionProgressEnabled,
-        settings.DetailedPushPreviews, settings.TimeZoneId, settings.DiaryRemindersEnabled);
+        settings.DetailedPushPreviews, settings.TimeZoneId, settings.DiaryRemindersEnabled, settings.PersonalGoalRemindersEnabled);
 
     private static GarminMockConnectionData MapGarmin(UserSettings settings) => new(
         settings.IsGarminDemoConnected,

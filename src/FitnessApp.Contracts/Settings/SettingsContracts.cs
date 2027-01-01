@@ -32,7 +32,8 @@ public sealed record NotificationPreferencesResponse(
     bool NutritionProgressEnabled,
     bool DetailedPushPreviews,
     string TimeZoneId,
-    bool DiaryRemindersEnabled = false);
+    bool DiaryRemindersEnabled = false,
+    bool PersonalGoalRemindersEnabled = false);
 
 public sealed record UpdateNotificationPreferencesRequest(
     bool RunningNotificationsEnabled,
@@ -41,7 +42,8 @@ public sealed record UpdateNotificationPreferencesRequest(
     bool NutritionProgressEnabled,
     bool DetailedPushPreviews,
     string TimeZoneId,
-    bool? DiaryRemindersEnabled = null);
+    bool? DiaryRemindersEnabled = null,
+    bool? PersonalGoalRemindersEnabled = null);
 
 public sealed record GarminMockConnectionResponse(
     bool IsConnected,

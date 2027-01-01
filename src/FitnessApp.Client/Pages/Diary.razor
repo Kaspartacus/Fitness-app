@@ -53,6 +53,10 @@
         }
         else if (state is { Unlocked: true } opened)
         {
+            @if (!loading && displayedEntryDate is { } displayed)
+            {
+                <NotificationVisit Path="/dagbog?iDag=true" DiaryDate="displayed" />
+            }
                 <section class="diary-card diary-today">
                     <div><p class="strength-overline">Et øjeblik til dig</p><h2>@Format(opened.Today)</h2></div>
                     <button class="strength-primary-button" @onclick="WriteToday" disabled="@busy">Skriv i dag</button>
@@ -168,6 +172,7 @@
     private Guid? version, deletionVersion;
     private string text = "", baseline = "", code = "", currentCode = "", newCode = "", confirmation = "", accountPassword = "";
     private string? error, dialog, dialogError;
+    private DateOnly? displayedEntryDate;
     private bool loading = true, busy, saved, showCode, disposed, skipNavigation;
     private long contentGeneration;
     private readonly string observerKey = "diary-" + Guid.NewGuid().ToString("N");
@@ -204,6 +209,7 @@
     private async Task LoadStateAsync()
     {
         loading = true; error = null;
+        displayedEntryDate = null;
         var result = await DiaryApi.StateAsync();
         if (disposed) return;
         loading = false;
@@ -314,6 +320,7 @@
         if (result.Succeeded && result.Value is { } entry)
         {
             selected = date;
+            displayedEntryDate = date;
             ShowEntry(entry);
         }
         else if (result.Status == 404)
@@ -324,6 +331,7 @@
                 return;
             }
             selected = date;
+            displayedEntryDate = date;
             ClearEntry();
         }
         else error = result.Error;

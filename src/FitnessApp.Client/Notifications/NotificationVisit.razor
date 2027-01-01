@@ -1,0 +1,42 @@
+@implements IDisposable
+@inject NotificationClient Notifications
+@inject NavigationManager Navigation
+
+@code {
+    [Parameter] public string? Path { get; set; }
+    [Parameter] public DateOnly? DiaryDate { get; set; }
+    [Parameter] public Guid? UnavailableId { get; set; }
+
+    private (string? Path, DateOnly? DiaryDate, Guid? UnavailableId) rendered;
+    private CancellationTokenSource? active;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var target = (Path, DiaryDate, UnavailableId);
+        if (rendered == target) return;
+        rendered = target;
+        Dispose();
+        active = new CancellationTokenSource();
+        var token = active.Token;
+        var uri = Navigation.Uri;
+        Task<bool> AcknowledgeAsync() => target.UnavailableId is { } id
+            ? Notifications.AcknowledgeUnavailableAsync(id, token)
+            : target.Path is { } path ? Notifications.VisitAsync(path, target.DiaryDate, token) : Task.FromResult(true);
+        try
+        {
+            if (!await AcknowledgeAsync())
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), token);
+                if (Navigation.Uri == uri) await AcknowledgeAsync();
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    public void Dispose()
+    {
+        active?.Cancel();
+        active?.Dispose();
+        active = null;
+    }
+}

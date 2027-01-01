@@ -10,9 +10,10 @@ public sealed record NotificationDestinationData(string TargetPath, bool Unavail
 
 public interface INotificationService
 {
-    Task<NotificationPageData> GetInboxAsync(string owner, bool isAdministrator, int page, CancellationToken ct);
+    Task<NotificationPageData> GetInboxAsync(string owner, bool isAdministrator, int page, bool unreadOnly, CancellationToken ct);
     Task<int> UnreadAsync(string owner, bool isAdministrator, CancellationToken ct);
     Task MarkReadAsync(string owner, bool isAdministrator, IReadOnlyCollection<Guid> ids, CancellationToken ct);
+    Task<int?> VisitAsync(string owner, bool isAdministrator, string? path, DateOnly? diaryDate, CancellationToken ct);
     Task<NotificationDestinationData> DestinationAsync(string owner, bool isAdministrator, Guid id, CancellationToken ct);
     Task<PushDeviceData> DeviceAsync(string owner, string session, string? binding, string? installationId, CancellationToken ct);
     Task<PushSaveStatus> SubscribeAsync(string owner, string session, SubscribePushInput input, CancellationToken ct);

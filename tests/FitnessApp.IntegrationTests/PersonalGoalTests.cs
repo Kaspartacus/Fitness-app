@@ -120,7 +120,7 @@ public sealed class PersonalGoalTests
             (request with { Id = Guid.Empty }, "id"),
             (request with { Title = "   " }, "title"),
             (request with { Title = new string('a', 101) }, "title"),
-            (request with { DueDate = default }, "dueDate"),
+            (request with { DueDate = DateOnly.MinValue }, "dueDate"),
             (request with { Target = new string('a', 81) }, "target")
         })
         {
@@ -133,6 +133,28 @@ public sealed class PersonalGoalTests
         using var created = await owner.PostAsJsonAsync(Goals, request);
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         Assert.Equal(request.DueDate, Assert.Single(await ListAsync(owner)).DueDate);
+    }
+
+    [Fact]
+    public async Task UndatedGoalCanBeCreatedDatedAndClearedAgain()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        using var owner = await LoginAsync(factory);
+        var id = Guid.NewGuid();
+        using var created = await owner.PostAsJsonAsync(Goals, new CreatePersonalGoalRequest(id, "Syntetisk mål", null, null));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var goal = Assert.Single(await ListAsync(owner));
+        Assert.Null(goal.DueDate);
+
+        using var dated = await owner.PutAsJsonAsync($"{Goals}/{id}", new UpdatePersonalGoalRequest(goal.Version, goal.Title, DueDate, null));
+        Assert.Equal(HttpStatusCode.OK, dated.StatusCode);
+        goal = Assert.Single(await ListAsync(owner));
+        Assert.Equal(DueDate, goal.DueDate);
+
+        using var cleared = await owner.PutAsJsonAsync($"{Goals}/{id}", new UpdatePersonalGoalRequest(goal.Version, goal.Title, null, null));
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        Assert.Null(Assert.Single(await ListAsync(owner)).DueDate);
     }
 
     [Fact]

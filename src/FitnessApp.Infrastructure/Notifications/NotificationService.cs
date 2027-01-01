@@ -1,6 +1,7 @@
 using FitnessApp.Application.Notifications;
 using FitnessApp.Application.Settings;
 using FitnessApp.Domain.Settings;
+using FitnessApp.Infrastructure.Diary;
 using FitnessApp.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -9,9 +10,11 @@ namespace FitnessApp.Infrastructure.Notifications;
 
 public sealed class NotificationService(FitnessDbContext db, TimeProvider clock, IOptions<WebPushOptions> options) : INotificationService
 {
-    public async Task<NotificationPageData> GetInboxAsync(string owner, bool isAdministrator, int page, CancellationToken ct)
+    public async Task<NotificationPageData> GetInboxAsync(string owner, bool isAdministrator, int page, bool unreadOnly, CancellationToken ct)
     {
-        var rows = await Visible(owner, isAdministrator).AsNoTracking()
+        var notices = Visible(owner, isAdministrator).AsNoTracking();
+        if (unreadOnly) notices = notices.Where(x => x.ReadAtUtc == null);
+        var rows = await notices
             .OrderByDescending(x => x.CreatedAtUtc).ThenByDescending(x => x.Id).Skip(page * 25).Take(26).ToListAsync(ct);
         return new(rows.Take(25).Select(Map).ToArray(), rows.Count > 25, await UnreadAsync(owner, isAdministrator, ct));
     }
@@ -25,35 +28,93 @@ public sealed class NotificationService(FitnessDbContext db, TimeProvider clock,
     public async Task<NotificationDestinationData> DestinationAsync(string owner, bool isAdministrator, Guid id, CancellationToken ct)
     {
         var notification = await Visible(owner, isAdministrator).AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (notification is null) return new("/indstillinger/notifikationer", true);
-        var path = notification.TargetPath;
-        // Destinations are generated internally, but still enforce a narrow same-origin path allowlist.
-        if (!IsSafePath(path)) return new("/indstillinger/notifikationer", true);
-        if (path.StartsWith("/loeb/plan/", StringComparison.Ordinal))
+        if (notification is null || NotificationTarget.Parse(notification.TargetPath) is not { } target ||
+            target.Section == NotificationSection.Goals && target.Id == Guid.Empty)
+            return new(NotificationTarget.SettingsPath, true);
+
+        if (target.Section == NotificationSection.Diary &&
+            notification.LocalDate != (await DiaryService.LocalDayAsync(db, clock, owner, ct)).Today)
+            return new("/dagbog", true);
+
+        if (await IsAccessibleAsync(owner, isAdministrator, target, ct))
+            return new(target.Section == NotificationSection.Calendar ? CalendarPath(target.Date) : notification.TargetPath, false);
+        var fallback = target.Section switch
         {
-            var segment = path.Split('?', 2)[0].Split('/').Last();
-            if (!Guid.TryParse(segment, out var session) || !await db.RunningSessions.AnyAsync(x => x.Id == session && db.RunningPlans.Any(p => p.Id == x.PlanId && p.UserId == owner), ct))
-                return new(CalendarPath(notification.LocalDate), true);
-        }
-        if (path.StartsWith("/styrke/", StringComparison.Ordinal))
-        {
-            var parts = path.Split('?', 2)[0].Split('/');
-            if (parts.Length < 5 || !Guid.TryParse(parts[2], out var program) || !Guid.TryParse(parts[4], out var workout) ||
-                !await db.ProgramWorkouts.AnyAsync(x => x.Id == workout && x.ProgramId == program && db.StrengthPrograms.Any(p => p.Id == program && p.UserId == owner), ct))
-                return new(CalendarPath(notification.LocalDate), true);
-        }
-        return new(path, false);
+            NotificationSection.Run or NotificationSection.Strength => CalendarPath(notification.LocalDate),
+            NotificationSection.Goals => NotificationTarget.GoalsPath,
+            _ => NotificationTarget.SettingsPath
+        };
+        return new(fallback, true);
     }
+
+    public async Task<int?> VisitAsync(string owner, bool isAdministrator, string? path, DateOnly? diaryDate, CancellationToken ct)
+    {
+        if (NotificationTarget.Parse(path) is not { } target ||
+            (target.Section == NotificationSection.Diary) != diaryDate.HasValue)
+            return null;
+        if (!await IsAccessibleAsync(owner, isAdministrator, target, ct))
+            return await UnreadAsync(owner, isAdministrator, ct);
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        var unread = Visible(owner, isAdministrator).Where(x => x.ReadAtUtc == null);
+        IQueryable<InAppNotification> matching;
+        switch (target.Section)
+        {
+            case NotificationSection.Nutrition:
+                var nutrition = NotificationTarget.NutritionPath(target.Date!.Value);
+                matching = unread.Where(x => x.TargetPath == nutrition || x.TargetPath == nutrition + "&maaltid=Breakfast" ||
+                    x.TargetPath == nutrition + "&maaltid=Lunch" || x.TargetPath == nutrition + "&maaltid=Dinner");
+                break;
+            case NotificationSection.Calendar:
+                var calendar = NotificationTarget.CalendarPath(target.Date!.Value);
+                var oldCalendar = FormattableString.Invariant($"/kalender?dato={target.Date:yyyy-MM-dd}");
+                matching = unread.Where(x => x.TargetPath == calendar || x.TargetPath == oldCalendar);
+                break;
+            case NotificationSection.Strength:
+                var workout = NotificationTarget.StrengthPath(target.ProgramId, target.Id);
+                var occurrence = FormattableString.Invariant($"{workout}?planlagt={target.Date:yyyy-MM-dd}");
+                matching = target.Date.HasValue ? unread.Where(x => x.TargetPath == occurrence || x.TargetPath == workout)
+                    : unread.Where(x => x.TargetPath == workout);
+                break;
+            case NotificationSection.Diary:
+                matching = unread.Where(x => x.TargetPath == NotificationTarget.DiaryPath && x.LocalDate == diaryDate);
+                break;
+            case NotificationSection.Goals when target.Id == Guid.Empty:
+                var goals = await db.PersonalGoals.Where(x => x.UserId == owner).Select(x => x.Id).ToArrayAsync(ct);
+                var paths = goals.Select(NotificationTarget.GoalPath).ToArray();
+                matching = unread.Where(x => x.Kind == InAppNotificationKind.PersonalGoalReminder && paths.Contains(x.TargetPath));
+                break;
+            case NotificationSection.Goals:
+                var goal = NotificationTarget.GoalPath(target.Id);
+                matching = unread.Where(x => x.Kind == InAppNotificationKind.PersonalGoalReminder && x.TargetPath == goal);
+                break;
+            default:
+                matching = unread.Where(x => x.TargetPath == path);
+                break;
+        }
+        await matching.ExecuteUpdateAsync(s => s.SetProperty(x => x.ReadAtUtc, now), ct);
+        return await UnreadAsync(owner, isAdministrator, ct);
+    }
+
+    private Task<bool> IsAccessibleAsync(string owner, bool isAdministrator, NotificationTarget target, CancellationToken ct) =>
+        target.Section switch
+        {
+            NotificationSection.Run => db.RunningSessions.AnyAsync(x => x.Id == target.Id &&
+                db.RunningPlans.Any(p => p.Id == x.PlanId && p.UserId == owner), ct),
+            NotificationSection.Strength => db.ProgramWorkouts.AnyAsync(x => x.Id == target.Id && x.ProgramId == target.ProgramId &&
+                db.StrengthPrograms.Any(p => p.Id == x.ProgramId && p.UserId == owner), ct),
+            NotificationSection.Goals when target.Id != Guid.Empty =>
+                db.PersonalGoals.AnyAsync(x => x.Id == target.Id && x.UserId == owner, ct),
+            NotificationSection.Registrations => Task.FromResult(isAdministrator),
+            _ => Task.FromResult(true)
+        };
     // isAdministrator comes only from the server principal, whose roles are refreshed at validation.
     private IQueryable<InAppNotification> Visible(string owner, bool isAdministrator) =>
         db.InAppNotifications.Where(x => x.UserId == owner &&
             (isAdministrator || x.Kind != InAppNotificationKind.AdminRegistrationRequest));
 
-    public static bool IsSafePath(string path) => path.Length <= 300 && !path.Contains('\\') && !path.Contains('%') && !path.Any(char.IsControl) &&
-        (path.StartsWith("/loeb/plan/", StringComparison.Ordinal) || path.StartsWith("/styrke/", StringComparison.Ordinal) ||
-         path.StartsWith("/kalender?", StringComparison.Ordinal) || path.StartsWith("/kost?", StringComparison.Ordinal) ||
-         path is "/dagbog?iDag=true" or "/indstillinger/notifikationer" or "/administration/registreringer");
-    internal static string CalendarPath(DateOnly? date) => date is { } day ? $"/kalender?maaned={day:yyyy-MM}&dato={day:yyyy-MM-dd}" : "/kalender";
+    public static bool IsSafePath(string path) => NotificationTarget.Parse(path) is not null;
+    internal static string CalendarPath(DateOnly? date) => date is { } day ? NotificationTarget.CalendarPath(day) : "/kalender";
 
     public async Task<PushDeviceData> DeviceAsync(string owner, string session, string? binding, string? installationId, CancellationToken ct) =>
         new(options.Value.Configured, options.Value.Configured ? options.Value.PublicKey : null,

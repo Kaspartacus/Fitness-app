@@ -7,7 +7,8 @@ public enum InAppNotificationKind
     MealReminder,
     NutritionProgress,
     PushTest,
-    DiaryReminder
+    DiaryReminder,
+    PersonalGoalReminder
 }
 
 public sealed class InAppNotification
@@ -34,4 +35,5 @@ public sealed class InAppNotification
     public DateTime? ScheduledAtUtc { get; set; }
     public long FoodSequence { get; set; }
     public long PreviousFoodSequence { get; set; }
+    public DateOnly? PersonalGoalDueDate { get; set; }
 }

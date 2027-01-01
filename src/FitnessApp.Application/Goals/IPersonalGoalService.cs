@@ -1,8 +1,8 @@
 namespace FitnessApp.Application.Goals;
 
-public sealed record GoalDetails(string? Title, DateOnly DueDate, string? Target);
+public sealed record GoalDetails(string? Title, DateOnly? DueDate, string? Target);
 
-public sealed record GoalData(Guid Id, string Title, DateOnly DueDate, string? Target,
+public sealed record GoalData(Guid Id, string Title, DateOnly? DueDate, string? Target,
     DateTimeOffset? CompletedAtUtc, Guid Version);
 
 public enum GoalStatus

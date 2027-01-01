@@ -89,6 +89,56 @@ function seedNutritionCatalogue() {
   }
 }
 
+function seedNotificationJourneys() {
+  const db = new DatabaseSync(database);
+  try {
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(new Date());
+    const dateAfter = days => new Date(Date.parse(today) + days * 86_400_000).toISOString().slice(0, 10);
+    const user = db.prepare(`INSERT INTO AspNetUsers
+      (Id, DisplayName, UserName, NormalizedUserName, Email, NormalizedEmail, PasswordHash, SecurityStamp, ConcurrencyStamp,
+       AccessFailedCount, ApprovalStatus, EmailConfirmed, LockoutEnabled, PhoneNumberConfirmed, TwoFactorEnabled)
+      SELECT ?, 'Testbruger', ?, ?, ?, ?, PasswordHash, ?, ?, 0, 1, 1, 1, 0, 0
+      FROM AspNetUsers WHERE NormalizedEmail = 'BROWSER-ADMIN@EXAMPLE.TEST'`);
+    const role = db.prepare(`INSERT INTO AspNetUserRoles (UserId, RoleId)
+      SELECT ?, Id FROM AspNetRoles WHERE NormalizedName = 'USER'`);
+    const settings = db.prepare(`INSERT INTO UserSettings
+      (UserId, IsGarminDemoConnected, DetailedPushPreviews, DiaryRemindersEnabled, RunningNotificationsEnabled,
+       StrengthNotificationsEnabled, MealRemindersEnabled, NutritionProgressEnabled)
+      VALUES (?, 0, 0, 0, 0, 0, 0, 0)`);
+    const goal = db.prepare(`INSERT INTO PersonalGoals (Id, UserId, Title, DueDate, Version) VALUES (?, ?, ?, ?, ?)`);
+    const notice = db.prepare(`INSERT INTO InAppNotifications
+      (Id, UserId, Kind, SourceKey, Title, Message, TargetPath, CreatedAtUtc, FoodSequence, PreviousFoodSequence)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`);
+
+    // Each browser viewport uses a separate approved synthetic account in this temporary database.
+    for (const viewport of ['desktop', 'mobile']) {
+      const email = `notif01-${viewport}@example.test`;
+      const owner = randomUUID();
+      const datedGoal = randomUUID().toUpperCase();
+      const weeklyGoal = randomUUID().toUpperCase();
+      const now = new Date().toISOString();
+      user.run(owner, email, email.toUpperCase(), email, email.toUpperCase(), randomUUID(), randomUUID());
+      role.run(owner);
+      settings.run(owner);
+      // EF binds SQLite GUID values in uppercase, including the optimistic version comparison.
+      goal.run(datedGoal, owner, 'Løb fem kilometer', dateAfter(3), randomUUID().toUpperCase());
+      goal.run(weeklyGoal, owner, 'Øv balance', null, randomUUID().toUpperCase());
+      notice.run(randomUUID().toUpperCase(), owner, 2, 'test-meal-today', 'Husk din kost i dag',
+        'Testpåmindelse til dagens kost.', `/kost?dato=${today}`, now);
+      notice.run(randomUUID().toUpperCase(), owner, 2, 'test-meal-yesterday', 'Husk din morgenmad',
+        'Testpåmindelse til en anden kostdag.', `/kost?dato=${dateAfter(-1)}&maaltid=Breakfast`, now);
+      notice.run(randomUUID().toUpperCase(), owner, 6, 'test-goal-dated', 'Husk dit mål',
+        `Løb fem kilometer · Måldato ${dateAfter(3)}`, `/maal?maal=${datedGoal.toLowerCase()}`, now);
+      notice.run(randomUUID().toUpperCase(), owner, 6, 'test-goal-weekly', 'Husk dit mål',
+        'Øv balance · Ingen måldato', `/maal?maal=${weeklyGoal.toLowerCase()}`, now);
+      notice.run(randomUUID().toUpperCase(), owner, 0, 'test-calendar', 'Se din kalender',
+        'Testpåmindelse til kalenderen.', `/kalender?dato=${today}`, now);
+    }
+  } finally {
+    db.close();
+  }
+}
+
 
 try {
   await run('dotnet', ['build', project, '--configuration', 'Debug',
@@ -134,6 +184,7 @@ try {
   await run('dotnet', [server, 'bootstrap-admin'], runtime);
   seedStrengthProgression();
   seedNutritionCatalogue();
+  seedNotificationJourneys();
   delete runtime.env.BootstrapAdmin__Password;
   await run('dotnet', [server], runtime);
 } catch (error) {

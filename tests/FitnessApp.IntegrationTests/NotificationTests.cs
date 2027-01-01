@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using FitnessApp.Application.Notifications;
 using FitnessApp.Application.Authentication;
 using FitnessApp.Client.Authentication;
@@ -8,6 +9,7 @@ using FitnessApp.Contracts.Authentication;
 using FitnessApp.Contracts.Notifications;
 using FitnessApp.Contracts.Settings;
 using FitnessApp.Domain.Calendar;
+using FitnessApp.Domain.Goals;
 using FitnessApp.Domain.Nutrition;
 using FitnessApp.Domain.Running;
 using FitnessApp.Domain.Settings;
@@ -220,6 +222,263 @@ public sealed class NotificationTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PutAsJsonAsync("api/settings/notification-preferences", new UpdateNotificationPreferencesRequest(true, true, true, true, false, "Europe/Copenhagen"))).StatusCode);
     }
 
+    [Fact]
+    public async Task VisitingNutritionAcknowledgesOnlyItsDateAndFiltersBeforePagination()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        var other = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        using var client = await Login(factory, owner);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+
+        var matching = Notice(owner.Id, "/kost?dato=2026-10-12&maaltid=Breakfast");
+        var otherDay = Notice(owner.Id, "/kost?dato=2026-10-13");
+        var calendar = Notice(owner.Id, "/kalender?dato=2026-10-12");
+        var foreign = Notice(other.Id, matching.TargetPath);
+        for (var i = 0; i < 26; i++)
+        {
+            var history = Notice(owner.Id);
+            history.CreatedAtUtc = matching.CreatedAtUtc.AddMinutes(i + 1);
+            history.ReadAtUtc = history.CreatedAtUtc;
+            db.InAppNotifications.Add(history);
+        }
+        db.InAppNotifications.AddRange(matching, otherDay, calendar, foreign);
+        await db.SaveChangesAsync();
+
+        var inbox = (await client.GetFromJsonAsync<NotificationPageResponse>("api/notifications?unreadOnly=true"))!;
+        Assert.False(inbox.HasMore);
+        Assert.Equal(3, inbox.UnreadCount);
+        Assert.Contains(inbox.Items, x => x.Id == matching.Id && x.ReadAt is null);
+        var destination = (await client.GetFromJsonAsync<NotificationDestinationResponse>($"api/notifications/{matching.Id}/destination"))!;
+        Assert.Equal(new NotificationDestinationResponse(matching.TargetPath, false), destination);
+        var oldCalendarDestination = (await client.GetFromJsonAsync<NotificationDestinationResponse>($"api/notifications/{calendar.Id}/destination"))!;
+        Assert.Equal(new NotificationDestinationResponse("/kalender?maaned=2026-10&dato=2026-10-12", false), oldCalendarDestination);
+
+        using var anonymous = factory.CreateHttpsClient();
+        using var denied = await anonymous.PostAsJsonAsync("api/notifications/visit", new VisitNotificationPageRequest(matching.TargetPath));
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        using var invalid = await client.PostAsJsonAsync("api/notifications/visit", new VisitNotificationPageRequest("/kost?dato=2026-10-12#fake"));
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+
+        await AssertVisitCountAsync(client, "/kost?dato=2026-10-12", 2);
+        await AssertVisitCountAsync(client, "/kost?dato=2026-10-12", 2);
+        inbox = (await client.GetFromJsonAsync<NotificationPageResponse>("api/notifications?unreadOnly=true"))!;
+        Assert.Equal(new[] { calendar.Id, otherDay.Id }.Order(), inbox.Items.Select(x => x.Id).Order());
+        Assert.Null(await db.InAppNotifications.Where(x => x.Id == foreign.Id).Select(x => x.ReadAtUtc).SingleAsync());
+        await AssertVisitCountAsync(client, oldCalendarDestination.TargetPath, 1);
+    }
+
+    [Fact]
+    public async Task StrengthVisitsDistinguishTheTemplateAndItsDatedOccurrences()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        using var client = await Login(factory, owner);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+
+        var workout = new ProgramWorkout { Id = Guid.NewGuid(), Name = "Syntetisk træning" };
+        var program = new StrengthProgram { Id = Guid.NewGuid(), UserId = owner.Id, Name = "Syntetisk program", Workouts = [workout] };
+        db.StrengthPrograms.Add(program);
+        var path = $"/styrke/{program.Id}/træninger/{workout.Id}/aktiv";
+        var template = Notice(owner.Id, path);
+        var firstDate = Notice(owner.Id, path + "?planlagt=2026-10-12");
+        var laterDate = Notice(owner.Id, path + "?planlagt=2026-10-19");
+        db.InAppNotifications.AddRange(template, firstDate, laterDate);
+        await db.SaveChangesAsync();
+
+        await AssertVisitCountAsync(client, path, 2);
+        var inbox = (await client.GetFromJsonAsync<NotificationPageResponse>("api/notifications?unreadOnly=true"))!;
+        Assert.Equal(new[] { firstDate.Id, laterDate.Id }.Order(), inbox.Items.Select(x => x.Id).Order());
+        await AssertVisitCountAsync(client, firstDate.TargetPath, 1);
+        inbox = (await client.GetFromJsonAsync<NotificationPageResponse>("api/notifications?unreadOnly=true"))!;
+        Assert.Equal(laterDate.Id, Assert.Single(inbox.Items).Id);
+    }
+
+    [Fact]
+    public async Task ExpiredDiaryDestinationAcknowledgementLeavesTheAccountLocalCurrentReminderUnread()
+    {
+        // UTC is already Tuesday, but the account's own diary day in Los Angeles is still Monday.
+        var clock = new FixedClock(DateTimeOffset.Parse("2026-10-13T04:30:00Z"));
+        using var factory = new AuthWebApplicationFactory(timeProvider: clock);
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        var other = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        using var client = factory.CreateHttpsClient();
+        var session = await factory.CreateSessionAsync(owner, DateTimeOffset.UtcNow.AddHours(1));
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            factory.CreateToken(owner, session, DateTimeOffset.UtcNow.AddMinutes(10)));
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+        db.UserSettings.Add(new() { UserId = owner.Id, TimeZoneId = "America/Los_Angeles" });
+
+        var current = Notice(owner.Id, "/dagbog?iDag=true");
+        var expired = Notice(owner.Id, current.TargetPath);
+        var foreign = Notice(other.Id, current.TargetPath);
+        current.LocalDate = Day;
+        expired.LocalDate = foreign.LocalDate = Day.AddDays(-1);
+        current.Kind = expired.Kind = foreign.Kind = InAppNotificationKind.DiaryReminder;
+        db.InAppNotifications.AddRange(current, expired, foreign);
+        await db.SaveChangesAsync();
+
+        var liveDestination = (await client.GetFromJsonAsync<NotificationDestinationResponse>($"api/notifications/{current.Id}/destination"))!;
+        Assert.Equal(new NotificationDestinationResponse("/dagbog?iDag=true", false), liveDestination);
+        var expiredDestination = (await client.GetFromJsonAsync<NotificationDestinationResponse>($"api/notifications/{expired.Id}/destination"))!;
+        Assert.Equal(new NotificationDestinationResponse("/dagbog", true), expiredDestination);
+        using var read = await client.PostAsJsonAsync("api/notifications/read", new MarkNotificationsReadRequest([expired.Id, foreign.Id]));
+        Assert.Equal(1, (await read.Content.ReadFromJsonAsync<NotificationCountResponse>())!.UnreadCount);
+        var unread = (await client.GetFromJsonAsync<NotificationPageResponse>("api/notifications?unreadOnly=true"))!;
+        Assert.Equal(current.Id, Assert.Single(unread.Items).Id);
+        Assert.Null(await db.InAppNotifications.Where(x => x.Id == foreign.Id).Select(x => x.ReadAtUtc).SingleAsync());
+    }
+
+    [Fact]
+    public async Task VisitingExactGoalLeavesOtherGoalsUnreadAndValidatesOwnerAndDeletion()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        var other = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        using var client = await Login(factory, owner);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+
+        var first = Goal(owner.Id, "Det ene mål", Day);
+        var second = Goal(owner.Id, "Det andet mål");
+        var foreign = Goal(other.Id, "Anden konto", Day);
+        var deleted = Goal(owner.Id, "Slettet mål", Day);
+        db.PersonalGoals.AddRange(first, second, foreign);
+        var notices = new[] { first, second, foreign, deleted }.Select(goal =>
+        {
+            var notice = Notice(owner.Id, $"/maal?maal={goal.Id}");
+            notice.Kind = InAppNotificationKind.PersonalGoalReminder;
+            return notice;
+        }).ToArray();
+        db.InAppNotifications.AddRange(notices);
+        await db.SaveChangesAsync();
+
+        var ownDestination = (await client.GetFromJsonAsync<NotificationDestinationResponse>($"api/notifications/{notices[0].Id}/destination"))!;
+        Assert.Equal(new NotificationDestinationResponse(notices[0].TargetPath, false), ownDestination);
+        foreach (var unavailable in notices[2..])
+        {
+            var destination = (await client.GetFromJsonAsync<NotificationDestinationResponse>($"api/notifications/{unavailable.Id}/destination"))!;
+            Assert.Equal(new NotificationDestinationResponse("/maal", true), destination);
+            await AssertVisitCountAsync(client, unavailable.TargetPath, 4);
+        }
+        await AssertVisitCountAsync(client, ownDestination.TargetPath, 3);
+        var remaining = (await client.GetFromJsonAsync<NotificationPageResponse>("api/notifications?unreadOnly=true"))!;
+        Assert.DoesNotContain(remaining.Items, x => x.Id == notices[0].Id);
+        Assert.Contains(remaining.Items, x => x.Id == notices[1].Id);
+        await AssertVisitCountAsync(client, "/maal", 2);
+        using var acknowledgeDeleted = await client.PostAsJsonAsync("api/notifications/read", new MarkNotificationsReadRequest([notices[3].Id]));
+        Assert.Equal(1, (await acknowledgeDeleted.Content.ReadFromJsonAsync<NotificationCountResponse>())!.UnreadCount);
+        var history = (await client.GetFromJsonAsync<NotificationPageResponse>("api/notifications"))!;
+        Assert.Contains(history.Items, x => x.Id == notices[3].Id && x.ReadAt is not null);
+        Assert.Contains(history.Items, x => x.Id == notices[2].Id && x.ReadAt is null);
+    }
+
+    [Fact]
+    public async Task PersonalGoalSchedulerUsesLocalNineAndDistinctGoalOccurrences()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        var other = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        using var client = await Login(factory, owner);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+        var deadline = Day.AddDays(3);
+        var dueToday = Goal(owner.Id, "Forfalder mandag", Day);
+        var ahead = Goal(owner.Id, "Forfalder torsdag", deadline);
+        var weekly = Goal(owner.Id, "Uden slutdato");
+        var completed = Goal(owner.Id, "Allerede gennemført", deadline);
+        completed.CompletedAtUtc = At(0);
+        db.PersonalGoals.AddRange(dueToday, ahead, weekly, completed, Goal(other.Id, "Fravalgt på anden konto", Day));
+        await db.SaveChangesAsync();
+
+        var mondayNineInNewYork = DateTimeOffset.Parse("2026-10-12T13:00:00Z");
+        var preferences = new UpdateNotificationPreferencesRequest(true, true, true, true, false, "America/New_York");
+        using var setZone = await client.PutAsJsonAsync("api/settings/notification-preferences", preferences);
+        Assert.False((await setZone.Content.ReadFromJsonAsync<NotificationPreferencesResponse>())!.PersonalGoalRemindersEnabled);
+        await Scheduler(db, mondayNineInNewYork).TickAsync(default);
+        Assert.Empty(await db.InAppNotifications.Where(x => x.Kind == InAppNotificationKind.PersonalGoalReminder).ToListAsync());
+        using var enabled = await client.PutAsJsonAsync("api/settings/notification-preferences", preferences with { PersonalGoalRemindersEnabled = true });
+        Assert.True((await enabled.Content.ReadFromJsonAsync<NotificationPreferencesResponse>())!.PersonalGoalRemindersEnabled);
+        using var oldClient = await client.PutAsJsonAsync("api/settings/notification-preferences", preferences);
+        Assert.True((await oldClient.Content.ReadFromJsonAsync<NotificationPreferencesResponse>())!.PersonalGoalRemindersEnabled);
+        await Scheduler(db, mondayNineInNewYork.AddSeconds(-1)).TickAsync(default);
+        Assert.Empty(await db.InAppNotifications.Where(x => x.Kind == InAppNotificationKind.PersonalGoalReminder).ToListAsync());
+
+        await Scheduler(db, mondayNineInNewYork).TickAsync(default);
+        await using var restarted = factory.Services.CreateAsyncScope();
+        await Scheduler(restarted.ServiceProvider.GetRequiredService<FitnessDbContext>(), mondayNineInNewYork.AddMinutes(1)).TickAsync(default);
+        var monday = await db.InAppNotifications.Where(x => x.Kind == InAppNotificationKind.PersonalGoalReminder).ToArrayAsync();
+        Assert.Equal(3, monday.Length);
+        Assert.All(monday, x => Assert.Equal(owner.Id, x.UserId));
+        Assert.Contains(monday, x => x.TargetPath == $"/maal?maal={ahead.Id}" && x.Message.Contains("15. oktober 2026"));
+        Assert.Contains(monday, x => x.TargetPath == $"/maal?maal={weekly.Id}" && x.Message.Contains("Ingen måldato"));
+
+        await Scheduler(db, mondayNineInNewYork.AddDays(1)).TickAsync(default);
+        Assert.Equal(3, await db.InAppNotifications.CountAsync(x => x.Kind == InAppNotificationKind.PersonalGoalReminder));
+        await Scheduler(db, mondayNineInNewYork.AddDays(3)).TickAsync(default);
+        Assert.Equal(2, await db.InAppNotifications.CountAsync(x => x.TargetPath == $"/maal?maal={ahead.Id}"));
+        await Scheduler(db, mondayNineInNewYork.AddDays(7)).TickAsync(default);
+        Assert.Equal(2, await db.InAppNotifications.CountAsync(x => x.TargetPath == $"/maal?maal={weekly.Id}"));
+        Assert.Equal(5, await db.InAppNotifications.CountAsync(x => x.Kind == InAppNotificationKind.PersonalGoalReminder));
+    }
+
+    [Fact]
+    public async Task PendingGoalPushRechecksCompletionDeletionAndDateChangesAndKeepsPreviewsGeneric()
+    {
+        using var factory = new AuthWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync(AccountApprovalStatus.Approved);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<FitnessDbContext>();
+        var keep = Goal(owner.Id, "Privat måltekst", Day.AddDays(3));
+        var completed = Goal(owner.Id, "Gennemført siden køen", Day);
+        var deleted = Goal(owner.Id, "Slettet siden køen", Day);
+        var nowDated = Goal(owner.Id, "Ny dato siden køen");
+        var nowUndated = Goal(owner.Id, "Dato fjernet siden køen", Day);
+        db.PersonalGoals.AddRange(keep, completed, deleted, nowDated, nowUndated);
+        db.UserSettings.Add(new() { UserId = owner.Id, PersonalGoalRemindersEnabled = true, DetailedPushPreviews = true });
+        await db.SaveChangesAsync();
+        await AddDevice(factory, db, owner);
+        var atNine = DateTimeOffset.Parse("2026-10-12T07:00:00Z");
+        var sender = new RecordingPush();
+        var scheduler = Scheduler(db, atNine, sender);
+        var due = new ScheduledNotification(Day, NotificationSchedule.PersonalGoalSlot, atNine.UtcDateTime);
+        await scheduler.CreateAsync(owner.Id, due, default);
+        Assert.Equal(5, await db.NotificationDeliveries.CountAsync());
+
+        await db.PersonalGoals.Where(x => x.Id == completed.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.CompletedAtUtc, atNine));
+        await db.PersonalGoals.Where(x => x.Id == deleted.Id).ExecuteDeleteAsync();
+        await db.PersonalGoals.Where(x => x.Id == nowDated.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.DueDate, Day.AddDays(3)));
+        await db.PersonalGoals.Where(x => x.Id == nowUndated.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.DueDate, (DateOnly?)null));
+        await scheduler.CreateAsync(owner.Id, due, default);
+        Assert.Equal(5, await db.InAppNotifications.CountAsync());
+
+        await scheduler.DeliverAsync(default);
+        var notice = await db.InAppNotifications.SingleAsync(x => x.TargetPath == $"/maal?maal={keep.Id}");
+        using var push = JsonDocument.Parse(Assert.Single(sender.Payloads));
+        Assert.Equal("FitnessApp", push.RootElement.GetProperty("title").GetString());
+        Assert.Equal("Du har en ny besked i FitnessApp.", push.RootElement.GetProperty("body").GetString());
+        Assert.Equal($"/notifikationer/{notice.Id}", push.RootElement.GetProperty("path").GetString());
+        Assert.DoesNotContain(keep.Title, push.RootElement.GetRawText());
+        Assert.DoesNotContain(keep.Id.ToString(), push.RootElement.GetRawText());
+        Assert.Equal(5, await db.NotificationDeliveries.CountAsync(x => x.Finished));
+        await scheduler.DeliverAsync(default);
+        Assert.Single(sender.Payloads);
+
+        await Scheduler(db, atNine.AddDays(3), sender).TickAsync(default);
+        Assert.Equal(2, await db.InAppNotifications.CountAsync(x => x.TargetPath == $"/maal?maal={nowDated.Id}"));
+        Assert.Equal(1, await db.InAppNotifications.CountAsync(x => x.TargetPath == $"/maal?maal={completed.Id}"));
+        Assert.Equal(1, await db.InAppNotifications.CountAsync(x => x.TargetPath == $"/maal?maal={deleted.Id}"));
+    }
+
     [Theory]
     [InlineData("Testing")]
     [InlineData("Staging")]
@@ -384,8 +643,19 @@ public sealed class NotificationTests
     [InlineData("/%2f%2fevil.test")]
     public void LoginReturnPathRejectsExternalDestinations(string path) => Assert.Equal("/", SafeReturnPath.Validate(path));
 
-    private static InAppNotification Notice(string owner) => new() { Id = Guid.NewGuid(), UserId = owner, SourceKey = Guid.NewGuid().ToString("N"),
-        Title = "Besked", Message = "Syntetisk besked", TargetPath = "/kost?dato=2026-10-12", CreatedAtUtc = DateTime.UtcNow };
+    private static async Task AssertVisitCountAsync(HttpClient client, string path, int unread)
+    {
+        using var response = await client.PostAsJsonAsync("api/notifications/visit", new VisitNotificationPageRequest(path));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(unread, (await response.Content.ReadFromJsonAsync<NotificationCountResponse>())!.UnreadCount);
+    }
+
+    private static PersonalGoal Goal(string owner, string title, DateOnly? date = null) =>
+        new() { Id = Guid.NewGuid(), UserId = owner, Title = title, DueDate = date, Version = Guid.NewGuid() };
+
+    private static InAppNotification Notice(string owner, string path = "/kost?dato=2026-10-12") =>
+        new() { Id = Guid.NewGuid(), UserId = owner, SourceKey = Guid.NewGuid().ToString("N"),
+            Title = "Besked", Message = "Syntetisk besked", TargetPath = path, CreatedAtUtc = DateTime.UtcNow };
     private static NutritionMeal Meal(string owner, NutritionMealSlot slot)
     {
         var id = Guid.NewGuid(); return new() { Id = id, UserId = owner, Date = Day, Slot = slot, Entries = [Entry(id)] };

@@ -25,7 +25,8 @@ public sealed class DiaryService(FitnessDbContext db, TimeProvider clock, DiaryO
     }
     private Task<DiaryProtection?> Protection(string owner, CancellationToken ct) =>
         db.DiaryProtections.SingleOrDefaultAsync(x => x.UserId == owner, ct);
-    private async Task<(DateOnly Today, TimeZoneInfo Zone)> LocalDay(string owner, CancellationToken ct)
+    internal static async Task<(DateOnly Today, TimeZoneInfo Zone)> LocalDayAsync(
+        FitnessDbContext db, TimeProvider clock, string owner, CancellationToken ct)
     {
         var zoneId = await db.UserSettings.Where(x => x.UserId == owner).Select(x => x.TimeZoneId).SingleOrDefaultAsync(ct) ?? "Europe/Copenhagen";
         var zone = TimeZoneInfo.FindSystemTimeZoneById(zoneId);
@@ -43,7 +44,7 @@ public sealed class DiaryService(FitnessDbContext db, TimeProvider clock, DiaryO
     }
     public Task<DiaryResult<DiaryState>> StateAsync(string owner, string session, string? grant, CancellationToken ct) => Serialized(owner, async () =>
     {
-        var protection = await Protection(owner, ct); var (today, zone) = await LocalDay(owner, ct);
+        var protection = await Protection(owner, ct); var (today, zone) = await LocalDayAsync(db, clock, owner, ct);
         return new DiaryResult<DiaryState>(DiaryStatus.Success, new(protection is not null, protection?.CodeHash is not null,
             await Allowed(owner, session, grant, protection, ct), today, zone.Id)
         {
@@ -236,7 +237,7 @@ public sealed class DiaryService(FitnessDbContext db, TimeProvider clock, DiaryO
             }
             else
             {
-                var (today, zone) = await LocalDay(owner, ct);
+                var (today, zone) = await LocalDayAsync(db, clock, owner, ct);
                 if (date > today || DiaryRules.ExpiryDate(date) <= today)
                     return new DiaryResult<DiaryEntryData>(DiaryStatus.Invalid);
                 expiry = ExpiryUtc(date, zone);
@@ -273,7 +274,7 @@ public sealed class DiaryService(FitnessDbContext db, TimeProvider clock, DiaryO
         {
             // The workout has already been saved. This write never reads protection or existing diary content.
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
-            var (today, zone) = await LocalDay(owner, ct);
+            var (today, zone) = await LocalDayAsync(db, clock, owner, ct);
             var source = await FindReflectionSourceAsync(owner, activity, activityId, zone, ct);
             if (source is null)
             {

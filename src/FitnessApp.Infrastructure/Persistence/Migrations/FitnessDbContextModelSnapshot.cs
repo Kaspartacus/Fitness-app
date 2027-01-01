@@ -73,7 +73,7 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("CompletedAtUtc")
                         .HasColumnType("TEXT");
 
-                    b.Property<DateOnly>("DueDate")
+                    b.Property<DateOnly?>("DueDate")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Target")
@@ -326,6 +326,9 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("TEXT");
 
+                    b.Property<DateOnly?>("PersonalGoalDueDate")
+                        .HasColumnType("TEXT");
+
                     b.Property<long>("PreviousFoodSequence")
                         .HasColumnType("INTEGER");
 
@@ -413,6 +416,11 @@ namespace FitnessApp.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER")
                         .HasDefaultValue(true);
+
+                    b.Property<bool>("PersonalGoalRemindersEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false);
 
                     b.Property<decimal?>("ProteinTargetGrams")
                         .HasColumnType("TEXT");
